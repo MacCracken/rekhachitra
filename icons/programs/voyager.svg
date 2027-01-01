@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+  <g transform="translate(12.3 12.2) rotate(-32) scale(0.9) translate(-12 -12)">
+  <path d="M4.2 5.6H19.8C19.3 10.4 16.1 13 12 13S4.7 10.4 4.2 5.6Z" fill="currentColor" stroke="none" fill-rule="evenodd"/>
+  <path d="M7.4 5.6L12 1.4L16.6 5.6" stroke-width="1.1"/>
+  <circle cx="12" cy="1.5" r="1.35" fill="currentColor" stroke="none"/>
+  <path d="M8.8 13.8H15.2V17.2H8.8Z" fill="currentColor" stroke="none" fill-rule="evenodd"/>
+  <path d="M8.8 15.5H-1" stroke-width="1.25"/>
+  <path d="M-1 15.5H4.6" stroke-width="3.5"/>
+  <path d="M15.2 15.5H22" stroke-width="1.25"/>
+  <path d="M19.6 13.3H23.8V17.7H19.6Z" fill="currentColor" stroke="none" fill-rule="evenodd"/>
+  <path d="M13.8 17L19.2 24M10.4 17L8.9 21.8" stroke-width="1.1"/>
+  </g>
+</svg>
