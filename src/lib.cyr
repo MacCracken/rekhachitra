@@ -1,0 +1,2 @@
+# lib.cyr — the includes, for this repository's own programs and tests. A consumer takes dist/rekhachitra.cyr.
+include "src/sniff.cyr"

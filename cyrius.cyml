@@ -1,0 +1,25 @@
+[package]
+name = "rekhachitra"
+version = "${file:VERSION}"
+description = "rekhachitra (रेखाचित्र — a line drawing) — the SVG reader of AGNOS: reads a picture made of lines and shapes and draws it at any size, in its own colours or in one of the theme."
+license = "GPL-3.0-only"
+repository = "https://github.com/MacCracken/rekhachitra"
+language = "cyrius"
+cyrius = "6.7.24"
+
+[build]
+entry = "programs/smoke.cyr"
+output = "build/rekhachitra-smoke"
+
+# In the order of the includes: a module may use the constants of those before it.
+[lib]
+modules = [
+    "src/sniff.cyr",
+]
+
+[deps]
+stdlib = ["string", "alloc", "io", "syscalls"]
+
+# For the tests only
+[test]
+stdlib = ["assert", "fmt"]

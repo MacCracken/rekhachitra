@@ -1,0 +1,11 @@
+# smoke.cyr — links all of the library: what is called by nobody would be missing without a word.
+include "src/lib.cyr"
+
+fn main() {
+    alloc_init();
+    if (rkc_is_svg("<svg/>", 6) != 1) { return 1; }
+    if (rkc_is_svg("<html>", 6) != 0) { return 2; }
+    return 0;
+}
+var r = main();
+sys_exit_group(r);

@@ -1,0 +1,63 @@
+# rekhachitra.tcyr — which bytes are an SVG, and which only look like one. After each stands what would change the
+# answer, so that a read past its end is seen.
+include "lib/assert.cyr"
+include "src/lib.cyr"
+
+var t_buf[256];                # 2048
+
+# `text` is an SVG: 1 or 0.
+fn t_is(text): i64 {
+    var n = strlen(text);
+    memcpy(&t_buf, text, n);
+    memcpy(&t_buf + n, "svg >-->?>\"]><svg>", 19);
+    return rkc_is_svg(&t_buf, n);
+}
+
+fn t_yes() {
+    assert_eq(t_is("<svg>"), 1, "an svg element");
+    assert_eq(t_is("<svg/>"), 1, "an empty one");
+    assert_eq(t_is("<svg viewBox='0 0 24 24'>"), 1, "one with attributes");
+    assert_eq(t_is("<svg\n  width='1'>"), 1, "a line end after the name");
+    assert_eq(t_is("<svg:svg>"), 1, "one with a prefix");
+    assert_eq(t_is(" \t\r\n<svg>"), 1, "blanks before it");
+    assert_eq(t_is("\xEF\xBB\xBF<svg>"), 1, "a byte order mark before it");
+    assert_eq(t_is("<?xml version='1.0'?><svg>"), 1, "an XML declaration");
+    assert_eq(t_is("<!-- <html> > -- --><svg>"), 1, "a comment");
+    assert_eq(t_is("<?xml?><!--a--><?b?>\n<!--c--><svg>"), 1, "several of them");
+    assert_eq(t_is("<!DOCTYPE svg><svg>"), 1, "a DOCTYPE");
+    assert_eq(t_is("<!DOCTYPE svg PUBLIC '-//W3C//DTD SVG 1.1//EN' 'a>b'><svg>"), 1, "one with a > in quotes");
+    assert_eq(t_is("<!DOCTYPE svg [<!ENTITY a \"]>\"><!-- ]> ' -->]><svg>"), 1, "one that declares something");
+}
+
+fn t_no() {
+    assert_eq(rkc_is_svg(0, 0), 0, "nothing at all");
+    assert_eq(t_is(""), 0, "no bytes");
+    assert_eq(t_is("  "), 0, "blanks alone");
+    assert_eq(t_is("<"), 0, "a < alone");
+    assert_eq(t_is("<svg"), 0, "a name that is cut off");
+    assert_eq(t_is("<svgz>"), 0, "a longer name");
+    assert_eq(t_is("<sv>"), 0, "a shorter one");
+    assert_eq(t_is("<SVG>"), 0, "capitals: XML tells them apart");
+    assert_eq(t_is("<svg:g>"), 0, "another element of SVG");
+    assert_eq(t_is("<html><svg>"), 0, "a page with an svg in it");
+    assert_eq(t_is("</svg>"), 0, "the end of one");
+    assert_eq(t_is("svg"), 0, "text");
+    assert_eq(t_is("x<svg>"), 0, "text before it");
+    assert_eq(t_is("<!-- <svg>"), 0, "a comment without an end");
+    assert_eq(t_is("<?xml <svg>"), 0, "a declaration without an end");
+    assert_eq(t_is("<!DOCTYPE svg [<svg>"), 0, "a DOCTYPE without an end");
+    assert_eq(t_is("<!DOCTYPE svg 'a"), 0, "quotes without an end");
+    assert_eq(t_is("<!DOCTYPE svg [<!--"), 0, "a comment in it without an end");
+    assert_eq(t_is("<!ELEMENT svg><svg>"), 0, "a declaration outside a DOCTYPE");
+    assert_eq(t_is("\x89PNG\r\n"), 0, "a PNG");
+}
+
+fn main() {
+    alloc_init();
+    t_yes();
+    t_no();
+    if (assert_summary() > 0) { return 1; }
+    return 0;
+}
+var ec = main();
+sys_exit_group(ec);
