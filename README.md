@@ -25,7 +25,7 @@ In `cyrius.cyml`, beside sadish:
 ```toml
 [deps.rekhachitra]
 git = "https://github.com/MacCracken/rekhachitra.git"
-tag = "0.1.1"
+tag = "0.1.2"
 modules = ["dist/rekhachitra.cyr"]
 ```
 

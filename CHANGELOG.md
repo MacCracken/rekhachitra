@@ -5,6 +5,10 @@ All notable changes to rekhachitra. The format is [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
+## [0.1.2] - 2027-01-01
+
+Two icons come and one goes. The library draws as 0.1.1 does.
+
 ### Added
 - `programs/demiurge` in the set of icons: Saturn's black cube, with three faces to be seen
 - `programs/pygmalion`: the statue, without arms, a sash over its shoulder. The set has 37
