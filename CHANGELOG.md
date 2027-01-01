@@ -5,6 +5,12 @@ All notable changes to rekhachitra. The format is [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
+## [0.1.1] - 2027-01-01
+
+### Added
+- `dist/rekhachitra-icons.cyr`: the 36 icons of AGNOS as text, for a program that wants them compiled in. `agnos_icon("files/folder")` is the SVG of
+  one, and `agnos_icon_name(i)` their names. It needs nothing of the library but `streq` of the standard one, and the library needs nothing of it
+
 ## [0.1.0] - 2027-01-01
 
 The first release: it draws icons, and other drawings that are made of shapes, colours, strokes and groups.

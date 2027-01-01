@@ -24,3 +24,6 @@ So a folder stands out from the files at a glance, and a program from both.
 
 They are here for now. When there are many of them, they get a repository of their own (the maintainer, 2027-01-01). So this folder stands alone:
 nothing in `src/` names a file in it, and a program takes the icons and the library separately.
+
+`icons.cyr` has them all as text, for a program that has them compiled in. `make.py` writes it out of the files: run it after a change here, and then
+`cyrius distlib --all`. Released, it is `dist/rekhachitra-icons.cyr`.

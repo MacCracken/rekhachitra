@@ -25,7 +25,7 @@ In `cyrius.cyml`, beside sadish:
 ```toml
 [deps.rekhachitra]
 git = "https://github.com/MacCracken/rekhachitra.git"
-tag = "0.1.0"
+tag = "0.1.1"
 modules = ["dist/rekhachitra.cyr"]
 ```
 
@@ -42,6 +42,9 @@ if (icon == 0) {
     rkc_free(icon);
 }
 ```
+
+The icons of AGNOS are in [icons/](icons/README.md), and as one source file in `dist/rekhachitra-icons.cyr`: add it to `modules`, and
+`agnos_icon("files/folder")` is the SVG of a folder.
 
 `rkc_draw_premul` is for a surface that can be seen through, and `rkc_coverage` gives the shape alone, a byte a pixel. All calls, and what each
 promises, are in [the guide](docs/guides/usage.md).

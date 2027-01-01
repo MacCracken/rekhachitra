@@ -13,14 +13,15 @@ rm -rf "$OUT"
 mkdir -p "$OUT"
 FAILED=0
 fail() { echo "FAILED: $1"; FAILED=1; }
-SUITES="rekhachitra numbers paths files pictures draw memory limits"
+SUITES="rekhachitra numbers paths files pictures draw memory limits icons"
 
 [ -n "${CYRIUS_LOCAL:-}" ] || cyrius deps --verify > "$OUT/deps.log" 2>&1 || fail "deps --verify"
-cyrius fmt --check src/*.cyr programs/*.cyr tests/*.[tfb]cyr tests/help.cyr > "$OUT/fmt.log" 2>&1 || fail "fmt: $(tail -3 "$OUT/fmt.log")"
-cyrius lint src/*.cyr programs/*.cyr tests/*.[tfb]cyr tests/help.cyr > "$OUT/lint.log" 2>&1
+cyrius fmt --check src/*.cyr icons/*.cyr programs/*.cyr tests/*.[tfb]cyr tests/help.cyr > "$OUT/fmt.log" 2>&1 || fail "fmt: $(tail -3 "$OUT/fmt.log")"
+cyrius lint src/*.cyr icons/*.cyr programs/*.cyr tests/*.[tfb]cyr tests/help.cyr > "$OUT/lint.log" 2>&1
 grep -q "warn line" "$OUT/lint.log" && fail "lint: $(grep -c 'warn line' "$OUT/lint.log") warnings"
+python3 -I icons/make.py --check || fail "icons/icons.cyr"
 cyrius vet programs/smoke.cyr > "$OUT/vet.log" 2>&1 || fail "vet"
-[ -n "${CYRIUS_LOCAL:-}" ] || cyrius distlib --check > "$OUT/dist.log" 2>&1 || fail "dist/rekhachitra.cyr is not of these sources: cyrius distlib"
+[ -n "${CYRIUS_LOCAL:-}" ] || cyrius distlib --check > "$OUT/dist.log" 2>&1 || fail "dist/ is not of these sources: cyrius distlib --all"
 
 # One after another: they share lib/ and build/.
 build() { # build <source> <output> [flag]

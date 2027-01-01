@@ -1,0 +1,46 @@
+# icons.tcyr — the icons of AGNOS, as the bundle has them: every one is read, needs nothing that is missing, and has a
+# shape at the sizes it is drawn for. What they look like is for the eye: build/pictures/.
+include "tests/help.cyr"
+include "icons/icons.cyr"
+
+fn main() {
+    t_begin();
+    var cov = alloc(44 * 44);
+    var n = 0;
+    var last = "";
+    while (agnos_icon_name(n) != 0) {
+        var name = agnos_icon_name(n);
+        var text = agnos_icon(name);
+        assert_eq(text != 0, 1, name);
+        assert_eq(streq(last, name), 0, "each has a name of its own");
+        last = name;
+        var d = t_read(text);
+        assert_eq(d != 0, 1, name);
+        assert_eq(rkc_passed_count(d), 0, "it needs nothing that is missing");
+        assert_eq((rkc_width(d) == 24) && (rkc_height(d) == 24), 1, "on a grid of 24");
+        for (var k = 0; k < 3; k += 1) {
+            var side = 16 + k * 8 + (k / 2) * 12;                        # 16, 24 and 44
+            assert_eq(rkc_coverage(d, cov, side, side, side), RKC_OK, name);
+            var full = 0;
+            var rim = 0;
+            for (var i = 0; i < side * side; i += 1) {
+                if (load8(cov + i) > 250) { full = full + 1; }
+                if ((load8(cov + i) > 127) && ((i < side) || (i >= side * (side - 1)))) { rim = rim + 1; }
+            }
+            # A tenth of it at least, and never all of it
+            assert_eq((full * 20 > side * side) && (full * 10 < side * side * 9), 1, name);
+            assert_eq(rim < side / 4, 1, "it does not run out of its square above or below");
+        }
+        rkc_free(d);
+        n = n + 1;
+    }
+    assert_eq(n, 36, "there are as many as the folders have");
+    assert_eq(agnos_icon_name(0 - 1), 0, "none before the first");
+    assert_eq(agnos_icon("files/folde"), 0, "no name that is only begun");
+    assert_eq(agnos_icon("files/folders"), 0, "nor one that is too long");
+    assert_eq(agnos_icon("folder"), 0, "nor one without its group");
+    assert_eq(agnos_icon(""), 0, "nor none");
+    return t_end();
+}
+var ec = main();
+sys_exit_group(ec);

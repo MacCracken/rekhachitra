@@ -32,6 +32,11 @@ modules = [
     "src/draw.cyr",
 ]
 
+# dist/rekhachitra-icons.cyr: the icons as text, for a program that has them compiled in. It needs nothing of the library, and
+# the library nothing of it.
+[lib.icons]
+modules = ["icons/icons.cyr"]
+
 [deps]
 stdlib = ["string", "alloc", "io", "syscalls", "math"]
 
