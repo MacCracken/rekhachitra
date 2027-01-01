@@ -15,7 +15,7 @@ Done: what it can is in the [README](../../README.md), how it was decided in ADR
 What is left before it can be called done:
 - [ ] The fuzzer for a night, and not for minutes.
 - [ ] One run of `scripts/gates.sh` where nothing else is running, and the times in [benchmarks](../benchmarks.md) from such a machine.
-- [ ] An icon on a screen of AGNOS, drawn by crab or aethersafha. So far the suites have passed there, in QEMU (1.59.2, 2027-01-01).
+- [x] An icon on a screen of AGNOS: crab 0.15.0 and aethersafha 0.22.0 draw theirs there, in QEMU (1.59.2, 2027-01-01).
 
 Passed over on purpose, for it is rare: `transform-origin`, the three-dimensional transforms, `calc()` and `var()`, units of the window, a `\` in
 `style`, `all`, `border` and `padding` of the outermost `<svg>`, a `background` with a picture, and an inner `<svg>` that is turned by less than

@@ -5,8 +5,8 @@ at any size, in its own colours or in one of the theme.
 
 **0.1.0 draws icons**, and every other drawing that is made of shapes, colours, strokes and groups. Gradients, `<use>`, text and style
 sheets are not here yet: it passes them over, draws the rest, and says by name what was missing. What comes when is in the
-[roadmap](docs/development/roadmap.md). On AGNOS 1.59.2 in QEMU its suites pass, with the same pixels as on Linux. ⚠ No program shows an icon
-with it yet, and it has not run on hardware of AGNOS's.
+[roadmap](docs/development/roadmap.md). On AGNOS 1.59.2 in QEMU its suites pass, with the same pixels as on Linux, and crab 0.15.0 and the
+desktop, aethersafha 0.22.0, draw their icons with it there. ⚠ It has not run on hardware of AGNOS's.
 
 ## Who it is for
 
@@ -15,7 +15,7 @@ with it yet, and it has not run on hardware of AGNOS's.
 - [voyager](https://github.com/MacCracken/voyager), the browser: SVG in pages, which many sites use for their signs and logos
 
 Its name joins those of its two siblings: [rekha](https://github.com/MacCracken/rekha) reads fonts, and
-[chitra](https://github.com/MacCracken/chitra) pictures made of pixels (PNG, JPEG, BMP, GIF). The drawing is
+[chitra](https://github.com/MacCracken/chitra) pictures made of pixels (PNG, JPEG, BMP, GIF, ICO). The drawing is
 [sadish](https://github.com/MacCracken/sadish)'s.
 
 ## Using it
