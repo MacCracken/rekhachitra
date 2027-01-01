@@ -26,5 +26,11 @@ Solid, it would be a light cube on a dark theme. Its faces have 42, 16 and 0 per
 They are here for now. When there are many of them, they get a repository of their own (the maintainer, 2027-01-01). So this folder stands alone:
 nothing in `src/` names a file in it, and a program takes the icons and the library separately.
 
+## A set in colour, perhaps
+
+A second set may come, with colours of its own (the maintainer, 2027-01-01). Two drawings for it exist already, each in the repository of its program:
+`share/icons/pygmalion-alive.svg` in pygmalion, the statue as it comes to life, and `share/icons/demiurge.svg` in demiurge, the cube in black. Both are
+shapes with one colour each, which rekhachitra reads today.
+
 `icons.cyr` has them all as text, for a program that has them compiled in. `make.py` writes it out of the files: run it after a change here, and then
 `cyrius distlib --all`. Released, it is `dist/rekhachitra-icons.cyr`.

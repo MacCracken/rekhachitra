@@ -34,7 +34,7 @@ fn main() {
         rkc_free(d);
         n = n + 1;
     }
-    assert_eq(n, 36, "there are as many as the folders have");
+    assert_eq(n, 37, "there are as many as the folders have");
     assert_eq(agnos_icon_name(0 - 1), 0, "none before the first");
     assert_eq(agnos_icon("files/folde"), 0, "no name that is only begun");
     assert_eq(agnos_icon("files/folders"), 0, "nor one that is too long");
