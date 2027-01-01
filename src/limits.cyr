@@ -1,0 +1,81 @@
+# limits.cyr — how much of everything is read and drawn, and what is said when it is not.
+#
+# ⚠ Each limit stands here and nowhere else, and what passes one is refused with the code beside it. They are far above
+# real files: the largest of a few hundred icons and logos on a desktop has 2,600 elements.
+#
+# What a file has is counted before memory is asked for it. What a draw takes is counted while it goes on, in bytes and
+# in work, and a draw that has had as much as it may ends there.
+
+const RKC_MAX_BYTES = 16777216;          # RKC_ERR_BYTES: of a file
+const RKC_MAX_DEPTH = 256;               # RKC_ERR_DEPTH: elements in elements
+const RKC_MAX_ELEMENTS = 500000;         # RKC_ERR_ELEMENTS
+const RKC_MAX_ATTRS = 256;               # RKC_ERR_ATTRS: of one element
+const RKC_MAX_SPACES = 64;               # RKC_ERR_ATTRS: namespaces that are declared at one place
+const RKC_MAX_PATH = 1000000;            # RKC_ERR_PATH: points of one shape, those of curves as well
+const RKC_MAX_POINTS = 4000000;          # RKC_ERR_POINTS: of all shapes
+const RKC_MAX_PATTERN = 1000000;         # RKC_ERR_POINTS: numbers in all stroke-dasharray
+const RKC_MAX_GROUPS = 16;               # RKC_ERR_GROUPS: see-through groups in see-through groups, each a layer
+const RKC_MAX_SIDE = 16000;              # RKC_ERR_SIZE: pixels drawn, each way. sadish ends at 16,383.
+const RKC_MAX_DRAW = 134217728;          # RKC_ERR_MEMORY: bytes that one draw may have at once,
+const RKC_MAX_DRAW_PIXEL = 16;           # and as many more for each pixel of it that is on the surface: four layers
+# RKC_ERR_WORK: what one draw may do, in steps of about 10 ns on a desktop processor, when rkc_patience says nothing
+const RKC_WORK_ALWAYS = 20000000;        # a fifth of a second,
+const RKC_WORK_PIXEL = 300;              # and as many more for each pixel that is on the surface,
+const RKC_WORK_POINT = 800;              # and for each point of the file's outlines: a map needs half of that,
+const RKC_MAX_WORK = 1000000000;         # but never more than this, which is ten seconds
+const RKC_MAX_NAMES = 100;               # of what was passed over. More count as one "...", and nothing is refused.
+const RKC_MAX_DASHES = 400000;           # of one shape in sight. With more it is drawn as an unbroken line, and paler.
+
+enum RkcErr {
+    RKC_OK = 0;
+    RKC_ERR_MEMORY;
+    RKC_ERR_NOT_SVG;
+    RKC_ERR_XML;
+    RKC_ERR_TAG;
+    RKC_ERR_ENTITY;
+    RKC_ERR_ENCODING;
+    RKC_ERR_PREFIX;
+    RKC_ERR_END;
+    RKC_ERR_BYTES;
+    RKC_ERR_DEPTH;
+    RKC_ERR_ELEMENTS;
+    RKC_ERR_ATTRS;
+    RKC_ERR_PATH;
+    RKC_ERR_POINTS;
+    RKC_ERR_GROUPS;
+    RKC_ERR_SIZE;
+    RKC_ERR_WORK;
+    RKC_ERR_ARGS;
+}
+
+# What rkc_read fills when it answers 0: the code, and the line in the file, which begin at 1. 0 when there is none.
+const RKC_ERR_SIZE_OF = 16;
+
+# @public — the code in what rkc_read filled.
+fn rkc_err_code(e): i64 { return load64(e); }
+# @public — the line in the file, from 1 on; 0 when the error has no place in it.
+fn rkc_err_line(e): i64 { return load64(e + 8); }
+
+# @public — a code in words. Never 0.
+fn rkc_err_name(code): cstring {
+    if (code == RKC_OK) { return "no error"; }
+    if (code == RKC_ERR_MEMORY) { return "no memory"; }
+    if (code == RKC_ERR_NOT_SVG) { return "not an SVG"; }
+    if (code == RKC_ERR_XML) { return "not well-formed XML"; }
+    if (code == RKC_ERR_TAG) { return "an end tag that does not belong to the last start tag"; }
+    if (code == RKC_ERR_ENTITY) { return "an entity that is not one of XML's own"; }
+    if (code == RKC_ERR_ENCODING) { return "not UTF-8"; }
+    if (code == RKC_ERR_PREFIX) { return "a prefix that nothing declares"; }
+    if (code == RKC_ERR_END) { return "it ends too early"; }
+    if (code == RKC_ERR_BYTES) { return "too many bytes"; }
+    if (code == RKC_ERR_DEPTH) { return "elements too deep in each other"; }
+    if (code == RKC_ERR_ELEMENTS) { return "too many elements"; }
+    if (code == RKC_ERR_ATTRS) { return "too many attributes in one element"; }
+    if (code == RKC_ERR_PATH) { return "too many points in one shape"; }
+    if (code == RKC_ERR_POINTS) { return "too many points"; }
+    if (code == RKC_ERR_GROUPS) { return "see-through groups too deep in each other"; }
+    if (code == RKC_ERR_SIZE) { return "too large to draw"; }
+    if (code == RKC_ERR_WORK) { return "too much to draw"; }
+    if (code == RKC_ERR_ARGS) { return "called without a document, a surface or a size"; }
+    return "unknown error";
+}

@@ -1,0 +1,834 @@
+# read.cyr — one element after the other into the document's list, and the calls a program has for a document.
+
+# ---- shapes ----
+
+# x and y of a rounded corner: `auto`, a negative one and one that cannot be read take the other's.
+fn _rkc_radii(r, w: f64, h: f64): (f64, f64) {
+    var a, rx = _rkc_get(r, RKC_P_RX, w);
+    var b, ry = _rkc_get(r, RKC_P_RY, h);
+    if (rx < 0.0) { a = 0; }
+    if (ry < 0.0) { b = 0; }
+    if ((a == 0) && (b == 0)) { return (0.0, 0.0); }
+    if (a == 0) { rx = ry; }
+    if (b == 0) { ry = rx; }
+    return (rx, ry);
+}
+
+# The outline of the element, after those of the others. Nothing is added when it has none.
+fn _rkc_outline(r, elem, w: f64, h: f64, diag: f64): i64 {
+    var d = load64(r + RKC_R_DOC);
+    _rkc_b_begin(d);
+    if (elem == RKC_E_PATH) {
+        if (_rkc_has(r, RKC_P_D) == 0) { return 0; }
+        return _rkc_b_path(d, load64(r + RKC_R_VALUES + RKC_P_D * 16), load64(r + RKC_R_VALUES + RKC_P_D * 16 + 8));
+    }
+    if ((elem == RKC_E_POLYLINE) || (elem == RKC_E_POLYGON)) {
+        if (_rkc_has(r, RKC_P_POINTS) == 0) { return 0; }
+        var at = r + RKC_R_VALUES + RKC_P_POINTS * 16;
+        var n = _rkc_b_points(d, load64(at), load64(at + 8));
+        if ((n > 0) && (elem == RKC_E_POLYGON)) { _rkc_b_close(d); }
+        return 0;
+    }
+    if (elem == RKC_E_RECT) {
+        var rw: f64 = _rkc_get_or0(r, RKC_P_WIDTH, w);
+        var rh: f64 = _rkc_get_or0(r, RKC_P_HEIGHT, h);
+        if ((rw <= 0.0) || (rh <= 0.0)) { return 0; }
+        var rx, ry = _rkc_radii(r, w, h);
+        return _rkc_b_rect(d, _rkc_get_or0(r, RKC_P_X, w), _rkc_get_or0(r, RKC_P_Y, h), rw, rh, rx, ry);
+    }
+    if (elem == RKC_E_LINE) {
+        _rkc_b_move(d, _rkc_get_or0(r, RKC_P_X1, w), _rkc_get_or0(r, RKC_P_Y1, h));
+        return _rkc_b_line(d, _rkc_get_or0(r, RKC_P_X2, w), _rkc_get_or0(r, RKC_P_Y2, h));
+    }
+    var ex: f64 = 0.0;
+    var ey: f64 = 0.0;
+    if (elem == RKC_E_CIRCLE) {
+        ex = _rkc_get_or0(r, RKC_P_R, diag);
+        ey = ex;
+    } else {
+        var rx, ry = _rkc_radii(r, w, h);
+        ex = rx;
+        ey = ry;
+    }
+    if ((ex <= 0.0) || (ey <= 0.0)) { return 0; }
+    return _rkc_b_ellipse(d, _rkc_get_or0(r, RKC_P_CX, w), _rkc_get_or0(r, RKC_P_CY, h), ex, ey);
+}
+
+# An entry of `n` bytes for a list whose last entry serves again when it is the same. Its place in bytes, or -1.
+fn _rkc_same(d, l, e, n): i64 {
+    var used = load64(l + RKC_L_USED);
+    if (used > 0) { if (memeq(load64(l + RKC_L_AT) + used - n, e, n) == 1) { return used - n; } }
+    var to = _rkc_room(load64(d + RKC_D_ALLOC), l, n);
+    if (to == 0) { return 0 - 1; }
+    memcpy(to, e, n);
+    store64(l + RKC_L_USED, used + n);
+    return used;
+}
+
+# A new entry in the list of what is painted: its address, or 0.
+fn _rkc_op(d, kind): i64 {
+    var l = d + RKC_D_OPS;
+    var to = _rkc_room(load64(d + RKC_D_ALLOC), l, RKC_O_SIZE);
+    if (to == 0) { return 0; }
+    memset(to, 0, RKC_O_SIZE);
+    store64(to + RKC_O_KIND, kind);
+    store64(to + RKC_O_CLIP, 0 - 1);
+    store64(l + RKC_L_USED, load64(l + RKC_L_USED) + RKC_O_SIZE);
+    return to;
+}
+
+# Box `b` is a part of the frame `f`.
+fn _rkc_include(f, b: *f64): i64 {
+    var t: *f64 = _rkc_floats(f + RKC_F_BOX);
+    if (load64(f + RKC_F_BOXED) == 0) {
+        for (var i = 0; i < 4; i += 1) { t[i] = b[i]; }
+        store64(f + RKC_F_BOXED, 1);
+        return 0;
+    }
+    if (b[0] < t[0]) { t[0] = b[0]; }
+    if (b[1] < t[1]) { t[1] = b[1]; }
+    if (b[2] > t[2]) { t[2] = b[2]; }
+    if (b[3] > t[3]) { t[3] = b[3]; }
+    return 0;
+}
+
+# A paint of the style and what it is worth: 0xRRGGBB, RKC_INK or RKC_NO_PAINT, and its alpha.
+fn _rkc_settle(s, paint, alpha: f64): (i64, f64) {
+    if (paint == RKC_CURRENT) { paint = load64(s + RKC_T_COLOR); }
+    if ((paint == RKC_NO_PAINT) || (alpha <= 0.0)) { return (RKC_NO_PAINT, 0.0); }
+    if (paint == RKC_INK) { return (RKC_INK, alpha); }
+    var a = paint >> 24;
+    if (a == 0) { return (RKC_NO_PAINT, 0.0); }
+    if (a < 255) { alpha = alpha * f64_from(a) / 255.0; }
+    return (paint & 0xFFFFFF, alpha);
+}
+
+# How far a stroke of half the width `half` can reach from its line
+fn _rkc_reach(k, half: f64): f64 {
+    var far: f64 = 1.0;
+    if (load64(k + RKC_LK_CAP) == SD_CAP_SQUARE) { far = 1.4142135623730951; }
+    var m: f64 = load64(k + RKC_LK_LIMIT);
+    if ((load64(k + RKC_LK_JOIN) == SD_JOIN_MITER) && (m > far)) { far = m; }
+    return half * far;
+}
+
+# An outline with a part of three points or more. Others have nothing to fill: many an icon has lines, and the black
+# that everything is filled with when nobody says otherwise.
+fn _rkc_has_area(verbs, n): i64 {
+    var points = 0;
+    for (var i = 0; i < n; i += 1) {
+        var v = load8(verbs + i);
+        if (v == RKC_MOVE) { points = 0; }
+        if (v > RKC_LINE) { if (v != RKC_CLOSE) { return 1; } } else { points = points + 1; }
+        if (points > 2) { return 1; }
+    }
+    return 0;
+}
+
+# The dashes of style `s` into the look `k`, for a shape in an <svg> whose percentages of a width are of `diag`. With
+# `pathLength` the outline counts as long as that says, whatever it is.
+fn _rkc_settle_dashes(r, s, k, diag: f64, verb, verbs, point): i64 {
+    var d = load64(r + RKC_R_DOC);
+    var unit: f64 = 1.0;
+    if (_rkc_has(r, RKC_P_PATH_LENGTH) == 1) {
+        var at = r + RKC_R_VALUES + RKC_P_PATH_LENGTH * 16;
+        var q, said = _rkc_number(load64(at), load64(at + 8));
+        if ((q != 0) && (q == load64(at + 8)) && (said >= 0.0)) {
+            unit = _rkc_length_of(load64(d + RKC_B_VERBS + RKC_L_AT) + verb, verbs,
+              load64(d + RKC_B_POINTS + RKC_L_AT) + point);
+            # 0 makes every dash longer than any line.
+            if (said > 0.0) { unit = unit / said; } else { unit = 1000000000000000000000000000000.0; }
+        }
+    }
+    var from: f64 = load64(s + RKC_T_DASH_FROM);
+    var pc: f64 = diag / 100.0;
+    if (load64(s + RKC_T_DASH_FROM_PC) == 1) { from = from * pc; }
+    store64(k + RKC_LK_DASH, load64(s + RKC_T_DASH));
+    store64(k + RKC_LK_DASH_N, load64(s + RKC_T_DASH_N));
+    store64(k + RKC_LK_DASH_FROM, from);
+    store64(k + RKC_LK_DASH_PC, pc);
+    store64(k + RKC_LK_DASH_UNIT, unit);
+    return 0;
+}
+
+# A shape in frame `f`, whose style and transform are settled. An error code.
+fn _rkc_shape(r, f, up): i64 {
+    var d = load64(r + RKC_R_DOC);
+    var s = f + RKC_F_STYLE;
+    var elem = load64(f + RKC_F_ELEM);
+    var w: f64 = load64(f + RKC_F_VIEW_W);
+    var h: f64 = load64(f + RKC_F_VIEW_H);
+    if (_rkc_m_ok(f + RKC_F_MATRIX) == 0) { return RKC_OK; }
+    var opacity: f64 = load64(s + RKC_T_OPACITY);
+    if ((opacity <= 0.0) || (load64(s + RKC_T_HIDDEN) == 1)) { return RKC_OK; }
+    # What this look would need and does not find
+    if (load64(s + RKC_T_FILL_REF) != 0) {
+        if (_rkc_ref(r, load64(s + RKC_T_FILL_REF)) == 0) { return RKC_ERR_MEMORY; }
+    }
+    if (load64(s + RKC_T_STROKE_REF) != 0) {
+        if (_rkc_ref(r, load64(s + RKC_T_STROKE_REF)) == 0) { return RKC_ERR_MEMORY; }
+    }
+    var look: i64[17];             # RKC_LK_SIZE
+    var k = &look;
+    memset(k, 0, RKC_LK_SIZE);
+    var fill, fa = _rkc_settle(s, load64(s + RKC_T_FILL), load64(s + RKC_T_FILL_A));
+    var line, la = _rkc_settle(s, load64(s + RKC_T_STROKE), load64(s + RKC_T_STROKE_A));
+    var diag: f64 = f64_sqrt((w * w + h * h) * 0.5);
+    var width: f64 = load64(s + RKC_T_WIDTH);
+    if (load64(s + RKC_T_WIDTH_PC) == 1) { width = width * diag / 100.0; }
+    var half: f64 = width * 0.5;
+    if (elem == RKC_E_LINE) { fill = RKC_NO_PAINT; }
+    if (half <= 0.0) { line = RKC_NO_PAINT; }
+    var parts = (fill != RKC_NO_PAINT) + (line != RKC_NO_PAINT);
+    if (parts == 0) { return RKC_OK; }
+
+    var verb = load64(d + RKC_B_VERBS + RKC_L_USED);
+    var point = load64(d + RKC_B_POINTS + RKC_L_USED);
+    _rkc_outline(r, elem, w, h, diag);
+    if (load64(d + RKC_B_ERR) != RKC_OK) { return load64(d + RKC_B_ERR); }
+    var verbs = load64(d + RKC_B_VERBS + RKC_L_USED) - verb;
+    if (_rkc_has_area(load64(d + RKC_B_VERBS + RKC_L_AT) + verb, verbs) == 0) { fill = RKC_NO_PAINT; }
+    parts = (fill != RKC_NO_PAINT) + (line != RKC_NO_PAINT);
+    if ((verbs < 2) || (parts == 0)) {
+        # A point alone paints nothing, and a line without a stroke does not either.
+        store64(d + RKC_B_VERBS + RKC_L_USED, verb);
+        store64(d + RKC_B_POINTS + RKC_L_USED, point);
+        return RKC_OK;
+    }
+    var layer = (opacity < 1.0) && (parts == 2);
+    if ((opacity < 1.0) && (layer == 0)) { fa = fa * opacity; la = la * opacity; }
+    store64(k + RKC_LK_FILL_PAINT, fill);
+    store64(k + RKC_LK_FILL_ALPHA, fa);
+    store64(k + RKC_LK_FILL_RULE, load64(s + RKC_T_FILL_RULE));
+    store64(k + RKC_LK_STROKE_PAINT, line);
+    store64(k + RKC_LK_STROKE_ALPHA, la);
+    store64(k + RKC_LK_WIDTH, width);
+    store64(k + RKC_LK_CAP, load64(s + RKC_T_CAP));
+    store64(k + RKC_LK_JOIN, load64(s + RKC_T_JOIN));
+    store64(k + RKC_LK_LIMIT, load64(s + RKC_T_MITER));
+    if ((line != RKC_NO_PAINT) && (load64(s + RKC_T_DASH_N) > 0)) {
+        _rkc_settle_dashes(r, s, k, diag, verb, verbs, point);
+    }
+    store64(k + RKC_LK_STROKE_FIRST, load64(s + RKC_T_STROKE_FIRST));
+    store64(k + RKC_LK_CRISP, load64(s + RKC_T_CRISP));
+    store64(k + RKC_LK_FIXED, load64(s + RKC_T_FIXED));
+    var fixed = (load64(s + RKC_T_FIXED) == 1) && (line != RKC_NO_PAINT);
+
+    var box: f64[4];
+    var b: *f64 = _rkc_floats(d + RKC_B_BOX);
+    for (var i = 0; i < 4; i += 1) { box[i] = b[i]; }
+    if ((line != RKC_NO_PAINT) && (fixed == 0)) {
+        var far: f64 = _rkc_reach(k, half);
+        box[0] = box[0] - far;
+        box[1] = box[1] - far;
+        box[2] = box[2] + far;
+        box[3] = box[3] + far;
+    }
+    _rkc_m_box(f + RKC_F_MATRIX, &box, &box);
+
+    var li = _rkc_same(d, d + RKC_D_LOOKS, k, RKC_LK_SIZE);
+    var mi = _rkc_same(d, d + RKC_D_MATRICES, f + RKC_F_MATRIX, 48);
+    if ((li < 0) || (mi < 0)) { return RKC_ERR_MEMORY; }
+    var group = load64(d + RKC_D_OPS + RKC_L_USED) / RKC_O_SIZE;
+    if (layer == 1) {
+        var g = _rkc_op(d, RKC_OP_GROUP);
+        if (g == 0) { return RKC_ERR_MEMORY; }
+        store64(g + RKC_O_LOOK, opacity);
+        store64(g + RKC_O_VERB, load64(r + RKC_X_TAG));
+        store64(g + RKC_O_POINT, group + 2);
+        store64(g + RKC_O_FIXED, fixed);
+        memcpy(g + RKC_O_BOX, &box, 32);
+        parts = 1;
+    }
+    var o = _rkc_op(d, RKC_OP_SHAPE);
+    if (o == 0) { return RKC_ERR_MEMORY; }
+    store64(o + RKC_O_VERB, verb);
+    store64(o + RKC_O_VERBS, verbs);
+    store64(o + RKC_O_POINT, point / 16);
+    store64(o + RKC_O_LOOK, li);
+    store64(o + RKC_O_MATRIX, mi);
+    store64(o + RKC_O_CLIP, load64(f + RKC_F_CLIP));
+    store64(o + RKC_O_FIXED, fixed);
+    memcpy(o + RKC_O_BOX, &box, 32);
+    if ((verbs == 2) && (load64(d + RKC_B_N) == 2)) { store64(o + RKC_O_PLAIN, 1); }
+    # A circle that is thicker than it is round would lie over itself.
+    if ((elem == RKC_E_CIRCLE) && (b[2] - b[0] > half * 2.0)) { store64(o + RKC_O_PLAIN, 1); }
+    if (fill != RKC_NO_PAINT) {
+        var simple = (elem == RKC_E_RECT) || (elem == RKC_E_CIRCLE) || (elem == RKC_E_ELLIPSE);
+        if (simple == 0) {
+            simple = _rkc_simple(r, load64(d + RKC_B_VERBS + RKC_L_AT) + verb, verbs,
+              load64(d + RKC_B_POINTS + RKC_L_AT) + point, b);
+        }
+        if (simple < 0) { return RKC_ERR_MEMORY; }
+        store64(o + RKC_O_SIMPLE, simple);
+    }
+    if (layer == 1) { if (_rkc_op(d, RKC_OP_END) == 0) { return RKC_ERR_MEMORY; } }
+    _rkc_include(up, &box);
+    store64(up + RKC_F_PARTS, load64(up + RKC_F_PARTS) + parts);
+    if (fixed == 1) { store64(up + RKC_F_FIXED, 1); }
+    return RKC_OK;
+}
+
+# ---- groups ----
+
+# A group that was opened with an opacity ends. With one thing painted in it, that takes the opacity upon itself, and no
+# layer is needed: most are so.
+fn _rkc_group_end(d, f): i64 {
+    var l = d + RKC_D_OPS;
+    var g = load64(f + RKC_F_GROUP);
+    var parts = load64(f + RKC_F_PARTS);
+    if (parts == 0) {
+        store64(l + RKC_L_USED, g * RKC_O_SIZE);
+        return RKC_OK;
+    }
+    var o = load64(l + RKC_L_AT) + g * RKC_O_SIZE;
+    if (parts == 1) {
+        var opacity: f64 = load64(o + RKC_O_LOOK);
+        store64(o + RKC_O_KIND, RKC_OP_NOTHING);
+        o = o + RKC_O_SIZE;
+        while (load64(o + RKC_O_KIND) == RKC_OP_NOTHING) { o = o + RKC_O_SIZE; }
+        if (load64(o + RKC_O_KIND) == RKC_OP_GROUP) {
+            var own: f64 = load64(o + RKC_O_LOOK);
+            own = own * opacity;
+            store64(o + RKC_O_LOOK, own);
+            return RKC_OK;
+        }
+        var look: i64[17];
+        memcpy(&look, load64(d + RKC_D_LOOKS + RKC_L_AT) + load64(o + RKC_O_LOOK), RKC_LK_SIZE);
+        var fa: f64 = load64(&look + RKC_LK_FILL_ALPHA);
+        var la: f64 = load64(&look + RKC_LK_STROKE_ALPHA);
+        fa = fa * opacity;
+        la = la * opacity;
+        store64(&look + RKC_LK_FILL_ALPHA, fa);
+        store64(&look + RKC_LK_STROKE_ALPHA, la);
+        var li = _rkc_same(d, d + RKC_D_LOOKS, &look, RKC_LK_SIZE);
+        if (li < 0) { return RKC_ERR_MEMORY; }
+        store64(o + RKC_O_LOOK, li);
+        return RKC_OK;
+    }
+    memcpy(o + RKC_O_BOX, f + RKC_F_BOX, 32);
+    store64(o + RKC_O_FIXED, load64(f + RKC_F_FIXED));
+    store64(o + RKC_O_POINT, load64(l + RKC_L_USED) / RKC_O_SIZE);
+    if (_rkc_op(d, RKC_OP_END) == 0) { return RKC_ERR_MEMORY; }
+    store64(f + RKC_F_PARTS, 1);
+    return RKC_OK;
+}
+
+# ---- <svg> ----
+
+# viewBox: four numbers and nothing else, a size that is not negative. 1 when it is one.
+fn _rkc_viewbox(r, v: *f64): i64 {
+    var p = load64(r + RKC_R_VALUES + RKC_P_VIEWBOX * 16);
+    if (p == 0) { return 0; }
+    var end = load64(r + RKC_R_VALUES + RKC_P_VIEWBOX * 16 + 8);
+    for (var i = 0; i < 4; i += 1) {
+        if (i > 0) { p = _rkc_gap(p, end); }
+        var q, n = _rkc_number(p, end);
+        if (q == 0) { return 0; }
+        v[i] = n;
+        p = q;
+    }
+    return (p == end) && (v[2] >= 0.0) && (v[3] >= 0.0);
+}
+
+fn _rkc_aspect(r): i64 {
+    var p = load64(r + RKC_R_VALUES + RKC_P_ASPECT * 16);
+    if (p == 0) { return RKC_ASPECT_MID; }
+    var end = load64(r + RKC_R_VALUES + RKC_P_ASPECT * 16 + 8);
+    var v = 0;
+    var n = 0;
+    if (p + 4 <= end) { if (memeq(p, "none", 4) == 1) { v = RKC_ASPECT_NONE; n = 4; } }
+    if (n == 0) {
+        if (p + 8 > end) { return RKC_ASPECT_MID; }
+        if ((load8(p) != 120) || (load8(p + 4) != 89)) { return RKC_ASPECT_MID; }
+        for (var i = 0; i < 2; i += 1) {
+            var k = 0 - 1;
+            var q = p + 1 + i * 4;
+            if (memeq(q, "Min", 3) == 1) { k = 0; }
+            if (memeq(q, "Mid", 3) == 1) { k = 1; }
+            if (memeq(q, "Max", 3) == 1) { k = 2; }
+            if (k < 0) { return RKC_ASPECT_MID; }
+            v = v | (k << (i * 2));
+        }
+        n = 8;
+    }
+    p = _rkc_skip(p + n, end);
+    if (p == end) { return v; }
+    if (end - p == 4) { if (memeq(p, "meet", 4) == 1) { return v; } }
+    if (end - p == 5) {
+        if (memeq(p, "slice", 5) == 1) { if (v == RKC_ASPECT_NONE) { return v; } return v | RKC_ASPECT_SLICE; }
+    }
+    return RKC_ASPECT_MID;
+}
+
+# m = what takes the box `v` (x y w h) into 0..w, 0..h, by an RkcAspect
+fn _rkc_fit(m: *f64, v: *f64, w: f64, h: f64, aspect): i64 {
+    var sx: f64 = w / v[2];
+    var sy: f64 = h / v[3];
+    var x: f64 = 0.0;
+    var y: f64 = 0.0;
+    if (aspect != RKC_ASPECT_NONE) {
+        var s: f64 = sx;
+        if ((aspect & RKC_ASPECT_SLICE) != 0) { if (sy > s) { s = sy; } } elif (sy < s) { s = sy; }
+        x = (w - v[2] * s) * f64_from(aspect & 3) * 0.5;
+        y = (h - v[3] * s) * f64_from((aspect >> 2) & 3) * 0.5;
+        sx = s;
+        sy = s;
+    }
+    return _rkc_m_set(m, sx, 0.0, 0.0, sy, x - v[0] * sx, y - v[1] * sy);
+}
+
+# The outermost <svg>: the document's own size, by the rules a browser has for a picture, and its viewBox. 0: no memory.
+fn _rkc_root(r, f): i64 {
+    var d = load64(r + RKC_R_DOC);
+    var v: *f64 = _rkc_floats(d + RKC_D_VIEW);
+    var said = 0;
+    var size: f64[2];
+    size[0] = load64(r + RKC_R_WANT_W);
+    size[1] = load64(r + RKC_R_WANT_H);
+    if (size[0] <= 0.0) { size[0] = 300.0; }
+    if (size[1] <= 0.0) { size[1] = 150.0; }
+    for (var i = 0; i < 2; i += 1) {
+        var prop = RKC_P_WIDTH + i;
+        # Of the attributes alone: a size in `style` is not the picture's own, for a browser.
+        for (var k = 0; k < load64(r + RKC_X_ATTR_N); k += 1) {
+            var t = load64(r + RKC_X_ATTRS) + k * RKC_A_SIZE;
+            if (load64(t + RKC_A_PREFIX_N) > 0) { continue; }
+            if (_rkc_word(RKC_IN_PROPS, load64(t + RKC_A_NAME), load64(t + RKC_A_NAME_N), 0) != prop) { continue; }
+            _rkc_put(r, prop, load64(t + RKC_A_VALUE), load64(t + RKC_A_VALUE) + load64(t + RKC_A_VALUE_N), 0);
+        }
+        if ((_rkc_has(r, prop) == 0) || (load64(r + RKC_R_CSS + prop * 8) == 1)) { continue; }
+        var at = r + RKC_R_VALUES + prop * 16;
+        var q, n, unit = _rkc_length(load64(at), load64(at + 8));
+        if ((q == 0) || (q != load64(at + 8))) {
+            if (_rkc_note_value(d, load64(at), load64(at + 8)) == 0) { return 0; }
+            continue;
+        }
+        if (unit == RKC_U_PERCENT) { continue; }
+        if (n < 0.0) { n = 0.0; }
+        size[i] = n;
+        said = said | (1 << i);
+    }
+    var aspect = _rkc_aspect(r);
+    if (_rkc_viewbox(r, v) == 1) {
+        if ((v[2] <= 0.0) || (v[3] <= 0.0)) {
+            store64(d + RKC_D_NOTHING, 1);
+        } else {
+            said = said | RKC_SAID_VIEWBOX;
+            if (aspect != RKC_ASPECT_NONE) {
+                var ratio: f64 = v[2] / v[3];
+                if ((said & 3) == 1) { size[1] = size[0] / ratio; }
+                if ((said & 3) == 2) { size[0] = size[1] * ratio; }
+                if ((said & 3) == 0) {
+                    size[0] = 300.0;
+                    size[1] = 150.0;
+                    if (ratio < 2.0) { size[0] = 150.0 * ratio; } else { size[1] = 300.0 / ratio; }
+                }
+            }
+        }
+    }
+    if ((said & RKC_SAID_VIEWBOX) == 0) {
+        v[0] = 0.0;
+        v[1] = 0.0;
+        v[2] = size[0];
+        v[3] = size[1];
+    }
+    store64(d + RKC_D_W, size[0]);
+    store64(d + RKC_D_H, size[1]);
+    store64(d + RKC_D_SAID, said);
+    store64(d + RKC_D_ASPECT, aspect);
+    store64(f + RKC_F_VIEW_W, v[2]);
+    store64(f + RKC_F_VIEW_H, v[3]);
+    _rkc_m_set(f + RKC_F_MATRIX, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+    var t = d + RKC_D_TURN;
+    _rkc_m_set(t, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+    if (_rkc_has(r, RKC_P_TRANSFORM) == 1) {
+        _rkc_moved(r, v[2], v[3], t);
+        store64(d + RKC_D_TURNED, 1);
+        if (_rkc_m_ok(t) == 0) { store64(d + RKC_D_NOTHING, 1); }
+    }
+    # What a box of a web page has around it and this one has not
+    for (var prop = RKC_P_BORDER; prop <= RKC_P_PADDING; prop += 1) {
+        if (_rkc_has(r, prop) == 0) { continue; }
+        var p = load64(r + RKC_R_VALUES + prop * 16);
+        var end = load64(r + RKC_R_VALUES + prop * 16 + 8);
+        var q, n = _rkc_number(p, end);
+        if ((q != 0) && (n == 0.0)) { continue; }
+        if ((p == end) || (_rkc_one_of(p, end, "none|hidden|initial|unset") > 0)) { continue; }
+        var name = "border";
+        if (prop == RKC_P_PADDING) { name = "padding"; }
+        if (_rkc_note(d, name, strlen(name), "") == 0) { return 0; }
+    }
+    return 1;
+}
+
+# m = m x the element's `transform`, in an <svg> of w x h. One in `style` has been looked at before (_rkc_property).
+fn _rkc_moved(r, w: f64, h: f64, m: *f64): i64 {
+    if (_rkc_has(r, RKC_P_TRANSFORM) == 0) { return 0; }
+    var at = r + RKC_R_VALUES + RKC_P_TRANSFORM * 16;
+    var p = load64(at);
+    var end = load64(at + 8);
+    if (_rkc_word(RKC_IN_KEYWORDS, p, end - p, 1) > 0) { return 0; }
+    return _rkc_transform(p, end, load64(r + RKC_R_CSS + RKC_P_TRANSFORM * 8), w, h, m);
+}
+
+# An <svg> in the other: a box of its own, which cuts off what stands out of it. 0: nothing of it is seen, 1: it is,
+# -1: no memory.
+fn _rkc_inner(r, f): i64 {
+    var d = load64(r + RKC_R_DOC);
+    var w: f64 = load64(f + RKC_F_VIEW_W);
+    var h: f64 = load64(f + RKC_F_VIEW_H);
+    var x: f64 = _rkc_get_or0(r, RKC_P_X, w);
+    var y: f64 = _rkc_get_or0(r, RKC_P_Y, h);
+    var a, iw = _rkc_get(r, RKC_P_WIDTH, w);
+    var b, ih = _rkc_get(r, RKC_P_HEIGHT, h);
+    if ((a == 0) || (iw < 0.0)) { iw = w; _rkc_percents = _rkc_percents + 1; }
+    if ((b == 0) || (ih < 0.0)) { ih = h; _rkc_percents = _rkc_percents + 1; }
+    if ((iw == 0.0) || (ih == 0.0)) { return 0; }
+    var m: f64[6];
+    _rkc_m_copy(&m, d + RKC_D_TURN);
+    _rkc_m_mul(&m, f + RKC_F_MATRIX);
+    if ((load64(f + RKC_F_STYLE + RKC_T_CLIPS) == 1) && (_rkc_m_straight(&m) == 0)) {
+        # One that is turned would cut off with slanted edges. It cuts nothing off here.
+        if (_rkc_note(d, "overflow", 8, "") == 0) { return 0 - 1; }
+    } elif (load64(f + RKC_F_STYLE + RKC_T_CLIPS) == 1) {
+        var c: i64[11];            # RKC_I_SIZE
+        var box: *f64 = _rkc_floats(&c);
+        box[0] = x;
+        box[1] = y;
+        box[2] = x + iw;
+        box[3] = y + ih;
+        memcpy(&c + RKC_I_MATRIX, f + RKC_F_MATRIX, 48);
+        store64(&c + RKC_I_UP, load64(f + RKC_F_CLIP));
+        var at = _rkc_same(d, d + RKC_D_CLIPS, &c, RKC_I_SIZE);
+        if (at < 0) { return 0 - 1; }
+        store64(f + RKC_F_CLIP, at);
+    }
+    var t: f64[6];
+    _rkc_m_set(&t, 1.0, 0.0, 0.0, 1.0, x, y);
+    _rkc_m_mul(f + RKC_F_MATRIX, &t);
+    var v: f64[4];
+    if (_rkc_viewbox(r, &v) == 1) {
+        if ((v[2] <= 0.0) || (v[3] <= 0.0)) { return 0; }
+        _rkc_fit(&t, &v, iw, ih, _rkc_aspect(r));
+        _rkc_m_mul(f + RKC_F_MATRIX, &t);
+        iw = v[2];
+        ih = v[3];
+    }
+    store64(f + RKC_F_VIEW_W, iw);
+    store64(f + RKC_F_VIEW_H, ih);
+    return 1;
+}
+
+# ---- elements ----
+
+# An element begins. An error code.
+fn _rkc_begin(r): i64 {
+    var d = load64(r + RKC_R_DOC);
+    var depth = load64(r + RKC_X_DEPTH) - 1;
+    var f = load64(r + RKC_R_FRAMES) + depth * RKC_F_SIZE;
+    var up = f - RKC_F_SIZE;
+    var count = load64(r + RKC_R_COUNT) + 1;
+    store64(r + RKC_R_COUNT, count);
+    if (count > RKC_MAX_ELEMENTS) { return RKC_ERR_ELEMENTS; }
+    var name = load64(r + RKC_X_NAME);
+    var name_n = load64(r + RKC_X_NAME_N);
+    var is_svg = load64(r + RKC_X_IS_SVG);
+    var elem = 0;
+    if (is_svg == 1) { elem = _rkc_word(RKC_IN_ELEMENTS, name, name_n, 0); }
+    store64(f + RKC_F_MODE, RKC_M_SKIP);
+    store64(f + RKC_F_ELEM, elem);
+    store64(f + RKC_F_GROUP, 0 - 1);
+    store64(f + RKC_F_PARTS, 0);
+    store64(f + RKC_F_BOXED, 0);
+    store64(f + RKC_F_FIXED, 0);
+    store64(f + RKC_F_CHOSEN, 0);
+    if (depth == 0) {
+        if (elem != RKC_E_SVG) { return RKC_ERR_NOT_SVG; }
+        # The one above it, which is none
+        up = load64(r + RKC_R_FRAMES) + RKC_MAX_DEPTH * RKC_F_SIZE;
+        _rkc_style_first(up + RKC_F_STYLE);
+        store64(up + RKC_F_MODE, RKC_M_PAINT);
+        store64(up + RKC_F_ELEM, 0);
+        store64(up + RKC_F_CLIP, 0 - 1);
+        _rkc_m_set(up + RKC_F_MATRIX, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+        store64(up + RKC_F_VIEW_W, 0);
+        store64(up + RKC_F_VIEW_H, 0);
+    }
+    # The first child of a <switch> whose conditions are met is the one that counts, also when it is nothing to draw. Of
+    # those that draw nothing these two alone may have conditions, in Chromium.
+    var chosen = 0;
+    if ((load64(up + RKC_F_ELEM) == RKC_E_SWITCH) && (load64(up + RKC_F_MODE) == RKC_M_PAINT) && (is_svg == 1)) {
+        chosen = load64(up + RKC_F_CHOSEN);
+        var draws = ((elem >= RKC_E_SVG) && (elem < RKC_E_DEFS)) || ((elem >= RKC_E_TEXT) && (elem < RKC_E_STYLE));
+        if ((chosen == 0) && (draws == 0)) {
+            if ((elem == RKC_E_DEFS) || (elem == RKC_E_SYMBOL)) {
+                _rkc_conditions(r);
+                store64(up + RKC_F_CHOSEN, _rkc_allowed(r));
+            } else {
+                store64(up + RKC_F_CHOSEN, 1);
+            }
+        }
+    }
+    if ((elem >= RKC_E_LINEAR) && (elem <= RKC_E_FILTER)) {
+        var id = _rkc_id(r);
+        if (id != 0) {
+            var l = r + RKC_R_IDS;
+            if (_rkc_push(load64(r + RKC_X_ALLOC), l, id) == 0) { return RKC_ERR_MEMORY; }
+            if (_rkc_push(load64(r + RKC_X_ALLOC), l, elem) == 0) { return RKC_ERR_MEMORY; }
+        }
+        return RKC_OK;
+    }
+    if (load64(up + RKC_F_MODE) == RKC_M_SKIP) { return RKC_OK; }
+    if (elem >= RKC_E_ANIMATE) {
+        if (_rkc_note(d, name, name_n, "") == 0) { return RKC_ERR_MEMORY; }
+        return RKC_OK;
+    }
+    if ((load64(up + RKC_F_MODE) == RKC_M_LEAF) || (elem == RKC_E_OTHER) || (elem == RKC_E_STYLE)) {
+        return RKC_OK;
+    }
+    if ((elem >= RKC_E_DEFS) && (elem < RKC_E_TEXT)) { return RKC_OK; }
+    if (chosen == 1) { return RKC_OK; }
+
+    memcpy(f + RKC_F_STYLE, up + RKC_F_STYLE, RKC_T_SIZE + 48 + 16);
+    store64(f + RKC_F_CLIP, load64(up + RKC_F_CLIP));
+    var s = f + RKC_F_STYLE;
+    _rkc_style_own(s);
+    if (_rkc_attributes(r, f, up + RKC_F_STYLE) == 0) {
+        if (load64(d + RKC_B_ERR) != RKC_OK) { return load64(d + RKC_B_ERR); }
+        return RKC_ERR_MEMORY;
+    }
+    if (_rkc_allowed(r) == 0) { if (depth > 0) { return RKC_OK; } }
+    store64(up + RKC_F_CHOSEN, 1);
+    if (depth == 0) {
+        # A size of its own in percent is no reason to read the file again, as others are.
+        var percents = _rkc_percents;
+        if (_rkc_root(r, f) == 0) { return RKC_ERR_MEMORY; }
+        _rkc_percents = percents;
+        store64(s + RKC_T_NONE, 0);
+        # A background is behind everything, as on a web page: no opacity and no transform is for it.
+        var one: f64 = 1.0;
+        var paint, alpha = _rkc_settle(s, load64(r + RKC_R_GROUND), one);
+        store64(d + RKC_D_GROUND, paint);
+        store64(d + RKC_D_GROUND_ALPHA, alpha);
+    }
+    if (load64(s + RKC_T_NONE) == 1) { return RKC_OK; }
+    if (elem >= RKC_E_TEXT) {
+        if (_rkc_note(d, name, name_n, "") == 0) { return RKC_ERR_MEMORY; }
+        return RKC_OK;
+    }
+    if (_rkc_missing(r) == 0) { return RKC_ERR_MEMORY; }
+    if (depth > 0) {
+        var w: f64 = load64(f + RKC_F_VIEW_W);
+        var h: f64 = load64(f + RKC_F_VIEW_H);
+        _rkc_moved(r, w, h, f + RKC_F_MATRIX);
+    }
+    if (elem >= RKC_E_PATH) {
+        store64(f + RKC_F_MODE, RKC_M_LEAF);
+        return _rkc_shape(r, f, up);
+    }
+    var opacity: f64 = load64(s + RKC_T_OPACITY);
+    if (opacity <= 0.0) { return RKC_OK; }
+    if ((elem == RKC_E_SVG) && (depth > 0)) {
+        var seen = _rkc_inner(r, f);
+        if (seen < 0) { return RKC_ERR_MEMORY; }
+        if (seen == 0) { return RKC_OK; }
+    }
+    store64(f + RKC_F_MODE, RKC_M_PAINT);
+    if (opacity < 1.0) {
+        store64(f + RKC_F_GROUP, load64(d + RKC_D_OPS + RKC_L_USED) / RKC_O_SIZE);
+        var g = _rkc_op(d, RKC_OP_GROUP);
+        if (g == 0) { return RKC_ERR_MEMORY; }
+        store64(g + RKC_O_LOOK, opacity);
+        store64(g + RKC_O_VERB, load64(r + RKC_X_TAG));
+    }
+    return RKC_OK;
+}
+
+# The last element ends. Its frame is the one after the last that is open.
+fn _rkc_finish(r): i64 {
+    var d = load64(r + RKC_R_DOC);
+    var depth = load64(r + RKC_X_DEPTH);
+    var f = load64(r + RKC_R_FRAMES) + depth * RKC_F_SIZE;
+    if ((load64(f + RKC_F_ELEM) == RKC_E_STYLE) && (load64(r + RKC_X_TEXT) == 1)) {
+        if (_rkc_note(d, "style", 5, "") == 0) { return RKC_ERR_MEMORY; }
+    }
+    if (load64(f + RKC_F_MODE) != RKC_M_PAINT) { return RKC_OK; }
+    if (load64(f + RKC_F_GROUP) >= 0) {
+        var e = _rkc_group_end(d, f);
+        if (e != RKC_OK) { return e; }
+    }
+    if ((depth == 0) || (load64(f + RKC_F_PARTS) == 0)) { return RKC_OK; }
+    var up = f - RKC_F_SIZE;
+    store64(up + RKC_F_PARTS, load64(up + RKC_F_PARTS) + load64(f + RKC_F_PARTS));
+    if (load64(f + RKC_F_BOXED) == 1) { _rkc_include(up, f + RKC_F_BOX); }
+    if (load64(f + RKC_F_FIXED) == 1) { store64(up + RKC_F_FIXED, 1); }
+    return RKC_OK;
+}
+
+# More layers over each other than there may be: where the first one too many stands in the file, or -1
+fn _rkc_too_many_groups(d): i64 {
+    var at = load64(d + RKC_D_OPS + RKC_L_AT);
+    var n = load64(d + RKC_D_OPS + RKC_L_USED) / RKC_O_SIZE;
+    var deep = 0;
+    for (var i = 0; i < n; i += 1) {
+        var k = load64(at + i * RKC_O_SIZE);
+        if (k == RKC_OP_GROUP) {
+            deep = deep + 1;
+            if (deep > RKC_MAX_GROUPS) { return load64(at + i * RKC_O_SIZE + RKC_O_VERB); }
+        } elif (k == RKC_OP_END) {
+            deep = deep - 1;
+        }
+    }
+    return 0 - 1;
+}
+
+# All elements. An error code.
+fn _rkc_read_all(r): i64 {
+    if (_rkc_xml_first(r) == 0) { return load64(r + RKC_X_ERR); }
+    loop {
+        var v = _rkc_xml_next(r);
+        if (v == RKC_V_ERROR) { return load64(r + RKC_X_ERR); }
+        if (v == RKC_V_END) { break; }
+        store64(r + RKC_X_ERR_AT, load64(r + RKC_X_TAG));
+        var e = RKC_OK;
+        if (v == RKC_V_OPEN) { e = _rkc_begin(r); } else { e = _rkc_finish(r); }
+        if (e != RKC_OK) { return e; }
+    }
+    store64(r + RKC_X_ERR_AT, _rkc_too_many_groups(load64(r + RKC_R_DOC)));
+    if (load64(r + RKC_X_ERR_AT) >= 0) { return RKC_ERR_GROUPS; }
+    if (_rkc_resolve(r) == 0) { return RKC_ERR_MEMORY; }
+    return RKC_OK;
+}
+
+# ---- for programs ----
+
+# rkc_read for a picture of w x h pixels, where the file leaves that open. 0 x 0: for nobody has asked yet.
+fn _rkc_read_for(a, src, len, err_out, w: f64, h: f64): i64 {
+    var r = _rkc_take(a, RKC_R_SIZE);
+    var d = _rkc_take(a, RKC_D_SIZE);
+    var frames = _rkc_take(a, (RKC_MAX_DEPTH + 1) * RKC_F_SIZE);
+    if ((r == 0) || (d == 0) || (frames == 0)) {
+        _rkc_give(a, r, RKC_R_SIZE);
+        _rkc_give(a, d, RKC_D_SIZE);
+        _rkc_give(a, frames, (RKC_MAX_DEPTH + 1) * RKC_F_SIZE);
+        if (err_out != 0) { store64(err_out, RKC_ERR_MEMORY); }
+        return 0;
+    }
+    memset(r, 0, RKC_R_SIZE);
+    memset(d, 0, RKC_D_SIZE);
+    store64(d + RKC_D_ALLOC, a);
+    var code = _rkc_xml_begin(r, a, src, len);
+    store64(r + RKC_R_DOC, d);
+    store64(r + RKC_R_FRAMES, frames);
+    store64(r + RKC_R_WANT_W, w);
+    store64(r + RKC_R_WANT_H, h);
+    store64(r + RKC_R_GROUND, RKC_NO_PAINT);
+    store64(r + RKC_R_MEET, RKC_MAX_MEET);
+    _rkc_em = 16.0;
+    _rkc_rem = 16.0;
+    _rkc_percents = 0;
+    if (code == RKC_OK) { code = _rkc_read_all(r); }
+    var at = load64(r + RKC_X_ERR_AT);
+    _rkc_xml_end(r);
+    _rkc_drop(a, r + RKC_R_IDS);
+    _rkc_drop(a, r + RKC_R_REFS);
+    _rkc_drop(a, r + RKC_R_LINES);
+    _rkc_drop(a, r + RKC_R_PARTS);
+    _rkc_drop(a, r + RKC_R_ORDER);
+    _rkc_give(a, r, RKC_R_SIZE);
+    _rkc_give(a, frames, (RKC_MAX_DEPTH + 1) * RKC_F_SIZE);
+    var said = load64(d + RKC_D_SAID);
+    if ((code == RKC_OK) && (w == 0.0) && (_rkc_percents > 0) && ((said & RKC_SAID_VIEWBOX) == 0) && (said != 3)) {
+        # Shapes in percent of a size that the file does not say: they are somewhere else at every size it is drawn at.
+        var keep = _rkc_take(a, len);
+        if (keep == 0) { code = RKC_ERR_MEMORY; } else {
+            memcpy(keep, src, len);
+            store64(d + RKC_D_SRC, keep);
+            store64(d + RKC_D_SRC_N, len);
+        }
+    }
+    if (code == RKC_OK) {
+        _rkc_trim(a, d + RKC_B_VERBS);
+        _rkc_trim(a, d + RKC_B_POINTS);
+        _rkc_trim(a, d + RKC_D_DASHES);
+        _rkc_trim(a, d + RKC_D_OPS);
+        _rkc_trim(a, d + RKC_D_LOOKS);
+        _rkc_trim(a, d + RKC_D_MATRICES);
+        return d;
+    }
+    rkc_free(d);
+    if (err_out != 0) {
+        store64(err_out, code);
+        if ((code != RKC_ERR_MEMORY) && (at >= 0)) { store64(err_out + 8, _rkc_line(src, len, at)); }
+    }
+    return 0;
+}
+
+# @public — reads the SVG in src[0..len): a document, or 0 with what was wrong in `err_out`, which is RKC_ERR_SIZE_OF
+# bytes of the caller's (rkc_err_code, rkc_err_line) or 0 when nobody wants to know.
+#
+# `a` is the Allocator everything comes from, or 0 for the global heap. The bytes may go away afterwards. What the
+# document has is given back with rkc_free; a file that is refused has given everything back already.
+#must_use
+fn rkc_read(a, src, len, err_out): i64 {
+    if (err_out != 0) {
+        store64(err_out, RKC_OK);
+        store64(err_out + 8, 0);
+    }
+    var code = RKC_OK;
+    if ((src == 0) || (len < 0)) { code = RKC_ERR_ARGS; } elif (len > RKC_MAX_BYTES) { code = RKC_ERR_BYTES; }
+    if (code != RKC_OK) {
+        if (err_out != 0) { store64(err_out, code); }
+        return 0;
+    }
+    return _rkc_read_for(a, src, len, err_out, 0.0, 0.0);
+}
+
+# @public — gives back everything a document has. 0 is no document, and is passed over. ⚠ Once: the document is gone
+# afterwards, and a second call for it is as wrong as any use of memory that was given back.
+fn rkc_free(doc): i64 {
+    if (doc == 0) { return 0; }
+    var a = load64(doc + RKC_D_ALLOC);
+    _rkc_drop(a, doc + RKC_B_VERBS);
+    _rkc_drop(a, doc + RKC_B_POINTS);
+    _rkc_drop(a, doc + RKC_D_DASHES);
+    _rkc_drop(a, doc + RKC_D_OPS);
+    _rkc_drop(a, doc + RKC_D_LOOKS);
+    _rkc_drop(a, doc + RKC_D_MATRICES);
+    _rkc_drop(a, doc + RKC_D_CLIPS);
+    _rkc_drop(a, doc + RKC_D_TEXT);
+    _rkc_drop(a, doc + RKC_D_NAMES);
+    _rkc_give(a, load64(doc + RKC_D_SRC), load64(doc + RKC_D_SRC_N));
+    _rkc_give(a, doc, RKC_D_SIZE);
+    return 0;
+}
+
+fn _rkc_whole(v: f64): i64 {
+    if (v > 1000000000.0) { return 1000000000; }
+    return f64_to(v + 0.5);
+}
+
+# @public — the document's own width in CSS pixels, to the nearest whole one, as a browser gives an <img> that says none
+# itself: by `width` and `height`, by viewBox for what they leave open, and 300 x 150 when nothing says anything.
+fn rkc_width(doc): i64 { return _rkc_whole(load64(doc + RKC_D_W)); }
+# @public — and its height
+fn rkc_height(doc): i64 { return _rkc_whole(load64(doc + RKC_D_H)); }
+# @public — what of its size the file gave: RKC_SAID_WIDTH, RKC_SAID_HEIGHT and RKC_SAID_VIEWBOX, which is a shape
+# without a size. 0: nothing, and rkc_width and rkc_height are what a browser takes then.
+fn rkc_said(doc): i64 { return load64(doc + RKC_D_SAID); }
+
+# @public — how many different things of the file were passed over that would change the picture: elements, properties
+# and values, such as "text", "linearGradient", "mix-blend-mode" or "var()". 0: all of it is drawn.
+fn rkc_passed_count(doc): i64 { return load64(doc + RKC_D_NAMES + RKC_L_USED) / 16; }
+# @public — the name of one of them, by its number from 0 on, as a string that lives as long as the document. ""
+# beyond the last. After RKC_MAX_NAMES names there is one "..." for the others.
+fn rkc_passed_name(doc, i): cstring {
+    if ((i < 0) || (i >= rkc_passed_count(doc))) { return ""; }
+    return load64(doc + RKC_D_TEXT + RKC_L_AT) + load64(load64(doc + RKC_D_NAMES + RKC_L_AT) + i * 16);
+}
+# @public — and how many times it was met
+fn rkc_passed_times(doc, i): i64 {
+    if ((i < 0) || (i >= rkc_passed_count(doc))) { return 0; }
+    return load64(load64(doc + RKC_D_NAMES + RKC_L_AT) + i * 16 + 8);
+}

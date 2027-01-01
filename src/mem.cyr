@@ -1,0 +1,234 @@
+# mem.cyr — memory: taken from the program's allocator and given back to it, lists that grow, and what one draw uses.
+#
+# `a` is an Allocator of the standard library (lib/alloc.cyr), or 0 for the global heap. That one has no free, so what a
+# document gives back is kept here in lists by size and serves the next one: a program that reads and frees all day
+# does not grow either way.
+#
+# ⚠ These lists are of the whole process and have no lock, as sadish's scratch. One thread at a time in this library.
+
+var _rkc_spare: i64[48];       # the first free block of 2^i bytes, linked through its first word
+
+# The power of two that holds `n` bytes, 64 at least.
+fn _rkc_class(n): i64 {
+    var i = 6;
+    while ((1 << i) < n) { i = i + 1; }
+    return i;
+}
+
+# `n` bytes, not cleared, or 0.
+fn _rkc_take(a, n): i64 {
+    if (a != 0) { return alloc_via(a, n); }
+    var i = _rkc_class(n);
+    var p = _rkc_spare[i];
+    if (p != 0) {
+        _rkc_spare[i] = load64(p);
+        return p;
+    }
+    return alloc(1 << i);
+}
+
+# `n` is what was asked for.
+fn _rkc_give(a, p, n): i64 {
+    if (p == 0) { return 0; }
+    if (a != 0) { free_via(a, p); return 0; }
+    var i = _rkc_class(n);
+    store64(p, _rkc_spare[i]);
+    _rkc_spare[i] = p;
+    return 0;
+}
+
+# The address `p` as one of f64, for the compiler
+#inline
+fn _rkc_floats(p): *f64 { return p; }
+
+# A list of bytes that grows.
+enum RkcList { RKC_L_AT = 0; RKC_L_USED = 8; RKC_L_ROOM = 16; RKC_L_SIZE = 24; }
+
+# Room for `more` bytes at the end of `l`: where they go, or 0. ⚠ What the list held may have moved.
+fn _rkc_room(a, l, more): i64 {
+    var used = load64(l + RKC_L_USED);
+    var room = load64(l + RKC_L_ROOM);
+    if (used + more > room) {
+        var want = room * 2;
+        if (want < 256) { want = 256; }
+        while (want < used + more) { want = want * 2; }
+        var p = _rkc_take(a, want);
+        if (p == 0) { return 0; }
+        var old = load64(l + RKC_L_AT);
+        if (old != 0) {
+            memcpy(p, old, used);
+            _rkc_give(a, old, room);
+        }
+        store64(l + RKC_L_AT, p);
+        store64(l + RKC_L_ROOM, want);
+    }
+    return load64(l + RKC_L_AT) + used;
+}
+
+# The list in no more than it needs, for a document that stays.
+fn _rkc_trim(a, l): i64 {
+    var used = load64(l + RKC_L_USED);
+    var room = load64(l + RKC_L_ROOM);
+    if ((room == 0) || (used * 4 > room * 3) || (room <= 256)) { return 0; }
+    var p = 0;
+    if (used > 0) {
+        p = _rkc_take(a, used);
+        if (p == 0) { return 0; }
+        memcpy(p, load64(l + RKC_L_AT), used);
+    }
+    _rkc_give(a, load64(l + RKC_L_AT), room);
+    store64(l + RKC_L_AT, p);
+    store64(l + RKC_L_ROOM, used);
+    return 0;
+}
+
+fn _rkc_drop(a, l): i64 {
+    _rkc_give(a, load64(l + RKC_L_AT), load64(l + RKC_L_ROOM));
+    store64(l + RKC_L_AT, 0);
+    store64(l + RKC_L_USED, 0);
+    store64(l + RKC_L_ROOM, 0);
+    return 0;
+}
+
+# `n` pairs of a number and something that belongs to it, in the order of the numbers. Those with the same number stay
+# in the order they had. `tmp` has as much room. Answers which of the two places they are in now.
+fn _rkc_sort(p, tmp, n): i64 {
+    for (var run = 1; run < n; run *= 2) {
+        var at = 0;
+        while (at < n) {
+            # Two runs after each other become one.
+            var a = at;
+            var mid = at + run;
+            if (mid > n) { mid = n; }
+            var b = mid;
+            var end = mid + run;
+            if (end > n) { end = n; }
+            while (at < end) {
+                var second = a >= mid;
+                if ((a < mid) && (b < end)) { second = load64(p + b * 16) < load64(p + a * 16); }
+                var from = a;
+                if (second == 1) { from = b; b = b + 1; } else { a = a + 1; }
+                store64(tmp + at * 16, load64(p + from * 16));
+                store64(tmp + at * 16 + 8, load64(p + from * 16 + 8));
+                at = at + 1;
+            }
+        }
+        var t = p;
+        p = tmp;
+        tmp = t;
+    }
+    return p;
+}
+
+# What one draw uses: blocks in a chain, filled from the front. Emptied after each shape, given back after the draw.
+enum RkcWork {
+    RKC_W_ALLOC = 0;
+    RKC_W_FIRST = 8;
+    RKC_W_NOW = 16;            # the block that is being filled. Those behind it are free.
+    RKC_W_POS = 24;
+    RKC_W_BYTES = 32;          # of all blocks, and how many there may be
+    RKC_W_MOST = 40;
+    RKC_W_SIZE = 48;
+}
+enum RkcWorkBlock { RKC_WB_NEXT = 0; RKC_WB_SIZE = 8; RKC_WB_HEAD = 16; }
+
+var _rkc_work = 0;             # that of the draw which is going on
+# The size of the first block. Each next one is as large as all before it together, up to _RKC_WORK_LARGE: AGNOS maps
+# memory in pieces of 2 MB, and a large drawing in blocks of 64 KB took 30 times of it there what it used.
+# ⚠ A variable for the tests: with 0 every request has a block of its own, which ends where it does, so that the
+# program's allocator sees a byte written behind it.
+var _rkc_work_block = 65536;
+const _RKC_WORK_LARGE = 2097152 - 64;      # with what an allocator puts in front of it in one such piece
+
+fn _rkc_work_begin(w, a, most): i64 {
+    memset(w, 0, RKC_W_SIZE);
+    store64(w + RKC_W_ALLOC, a);
+    store64(w + RKC_W_MOST, most);
+    return 0;
+}
+
+# sadish's allocation hook as well, so it takes one argument. 0 when there is no memory, or when the draw has had as
+# much as one may have.
+fn _rkc_work_alloc(n): i64 {
+    var w = _rkc_work;
+    if (n <= 0) { return 0; }
+    n = (n + 7) & (0 - 8);
+    var b = load64(w + RKC_W_NOW);
+    var next = 0;
+    if (b != 0) {
+        var pos = load64(w + RKC_W_POS);
+        if (_rkc_work_fits(b, pos, n) == 1) {
+            store64(w + RKC_W_POS, pos + n);
+            return b + pos;
+        }
+        next = load64(b + RKC_WB_NEXT);
+    }
+    while (next != 0) {
+        if (_rkc_work_fits(next, RKC_WB_HEAD, n) == 1) {
+            store64(w + RKC_W_NOW, next);
+            store64(w + RKC_W_POS, RKC_WB_HEAD + n);
+            return next + RKC_WB_HEAD;
+        }
+        # One that is free and too small makes room for a larger one. Else a drawing whose shapes get larger and larger
+        # would keep a block of every size.
+        store64(b + RKC_WB_NEXT, load64(next + RKC_WB_NEXT));
+        store64(w + RKC_W_BYTES, load64(w + RKC_W_BYTES) - load64(next + RKC_WB_SIZE));
+        _rkc_give(load64(w + RKC_W_ALLOC), next, load64(next + RKC_WB_SIZE));
+        next = load64(b + RKC_WB_NEXT);
+    }
+    var had = load64(w + RKC_W_BYTES);
+    var size = _rkc_work_block;
+    if ((size != 0) && (had > size)) {
+        size = had;
+        if (size > _RKC_WORK_LARGE) { size = _RKC_WORK_LARGE; }
+    }
+    if ((size < n + RKC_WB_HEAD) || (had + size > load64(w + RKC_W_MOST))) { size = n + RKC_WB_HEAD; }
+    if (had + size > load64(w + RKC_W_MOST)) { return 0; }
+    var p = _rkc_take(load64(w + RKC_W_ALLOC), size);
+    if (p == 0) { return 0; }
+    store64(w + RKC_W_BYTES, had + size);
+    store64(p + RKC_WB_NEXT, 0);
+    store64(p + RKC_WB_SIZE, size);
+    if (b == 0) { store64(w + RKC_W_FIRST, p); } else { store64(b + RKC_WB_NEXT, p); }
+    store64(w + RKC_W_NOW, p);
+    store64(w + RKC_W_POS, RKC_WB_HEAD + n);
+    return p + RKC_WB_HEAD;
+}
+
+# Whether `n` bytes go into the block `b` from `pos` on
+fn _rkc_work_fits(b, pos, n): i64 {
+    var left = load64(b + RKC_WB_SIZE) - pos - n;
+    if (_rkc_work_block == 0) { return left == 0; }
+    return left >= 0;
+}
+
+# Of the last request, which was for `had` bytes at `p`, `has` are enough.
+fn _rkc_work_less(p, had, has): i64 {
+    var w = _rkc_work;
+    had = (had + 7) & (0 - 8);
+    has = (has + 7) & (0 - 8);
+    var pos = load64(w + RKC_W_POS);
+    if (load64(w + RKC_W_NOW) + pos == p + had) { store64(w + RKC_W_POS, pos - had + has); }
+    return 0;
+}
+
+# Everything that was taken since (now, pos) is free again.
+fn _rkc_work_back(w, now, pos): i64 {
+    store64(w + RKC_W_NOW, now);
+    store64(w + RKC_W_POS, pos);
+    if (now == 0) {
+        store64(w + RKC_W_NOW, load64(w + RKC_W_FIRST));
+        store64(w + RKC_W_POS, RKC_WB_HEAD);
+    }
+    return 0;
+}
+
+fn _rkc_work_end(w): i64 {
+    var b = load64(w + RKC_W_FIRST);
+    while (b != 0) {
+        var next = load64(b + RKC_WB_NEXT);
+        _rkc_give(load64(w + RKC_W_ALLOC), b, load64(b + RKC_WB_SIZE));
+        b = next;
+    }
+    return 0;
+}

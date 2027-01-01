@@ -1,0 +1,461 @@
+# style.cyr — how a shape looks: the properties that an element has from its parent, from its attributes, and from
+# `style`, which goes before the attributes. What cannot be read leaves a property as it is.
+
+# One per open element. Copied from the parent's; the last ones do not come from there.
+enum RkcStyle {
+    RKC_T_COLOR = 0;           # 0xAARRGGBB, or RKC_INK
+    RKC_T_FILL = 8;            # 0xAARRGGBB, or an RkcPaint
+    RKC_T_FILL_A = 16;         # f64 0..1
+    RKC_T_FILL_RULE = 24;      # sadish's SD_FILL_*
+    RKC_T_STROKE = 32;
+    RKC_T_STROKE_A = 40;
+    RKC_T_WIDTH = 48;          # f64, and whether that is a percentage, which each shape takes of its own <svg>
+    RKC_T_WIDTH_PC = 56;
+    RKC_T_CAP = 64;            # sadish's SD_CAP_*
+    RKC_T_JOIN = 72;           # sadish's SD_JOIN_*
+    RKC_T_MITER = 80;          # f64
+    RKC_T_DASH = 88;           # the first in the document's list (RkcDash), and how many. 0: an unbroken line.
+    RKC_T_DASH_N = 96;
+    RKC_T_DASH_FROM = 104;     # f64, and whether it is a percentage
+    RKC_T_DASH_FROM_PC = 112;
+    RKC_T_HIDDEN = 120;
+    RKC_T_STROKE_FIRST = 128;  # paint-order
+    RKC_T_CRISP = 136;         # shape-rendering without smooth edges
+    RKC_T_FILL_REF = 144;      # the hash of the id that url() names, for what is passed over. 0: none.
+    RKC_T_STROKE_REF = 152;
+    RKC_T_FONT = 160;          # f64: font-size in pixels, for lengths in em
+    RKC_T_OPACITY = 168;       # not from the parent, from here on
+    RKC_T_NONE = 176;          # display: none
+    RKC_T_FIXED = 184;         # vector-effect: non-scaling-stroke
+    RKC_T_CLIPS = 192;         # overflow of an inner <svg>: 1 clips
+    RKC_T_SIZE = 200;
+}
+
+# A pattern of dashes in the document's list: one of these for each, and one more at the end. A length is so many
+# pixels and so many percent, for what those are of is not known before the shape is. Each also has the sum of those
+# before it, so that a place far along the pattern is found in a few steps and not by going there; the one at the end
+# has the sum of all there, and as its own length that of the dashes without the gaps.
+enum RkcDash { RKC_H_LENGTH = 0; RKC_H_PC = 8; RKC_H_BEFORE = 16; RKC_H_BEFORE_PC = 24; RKC_H_SIZE = 32; }
+
+fn _rkc_style_own(t): i64 {
+    var one: f64 = 1.0;
+    store64(t + RKC_T_OPACITY, one);
+    store64(t + RKC_T_NONE, 0);
+    store64(t + RKC_T_FIXED, 0);
+    store64(t + RKC_T_CLIPS, 1);
+    return 0;
+}
+
+fn _rkc_style_first(t): i64 {
+    var one: f64 = 1.0;
+    var four: f64 = 4.0;
+    var em: f64 = 16.0;
+    memset(t, 0, RKC_T_SIZE);
+    store64(t + RKC_T_COLOR, RKC_INK);
+    store64(t + RKC_T_FILL, 0xFF000000);
+    store64(t + RKC_T_FILL_A, one);
+    store64(t + RKC_T_FILL_RULE, SD_FILL_NONZERO);
+    store64(t + RKC_T_STROKE, RKC_NO_PAINT);
+    store64(t + RKC_T_STROKE_A, one);
+    store64(t + RKC_T_WIDTH, one);
+    store64(t + RKC_T_CAP, SD_CAP_BUTT);
+    store64(t + RKC_T_JOIN, SD_JOIN_MITER);
+    store64(t + RKC_T_MITER, four);
+    store64(t + RKC_T_FONT, em);
+    return _rkc_style_own(t);
+}
+
+# Where a property stands in the style: its first word and how many there are
+fn _rkc_style_at(prop): (i64, i64) {
+    if (prop == RKC_P_COLOR) { return (RKC_T_COLOR, 1); }
+    if (prop == RKC_P_FILL) { return (RKC_T_FILL, 1); }
+    if (prop == RKC_P_FILL_OPACITY) { return (RKC_T_FILL_A, 1); }
+    if (prop == RKC_P_FILL_RULE) { return (RKC_T_FILL_RULE, 1); }
+    if (prop == RKC_P_STROKE) { return (RKC_T_STROKE, 1); }
+    if (prop == RKC_P_STROKE_OPACITY) { return (RKC_T_STROKE_A, 1); }
+    if (prop == RKC_P_STROKE_WIDTH) { return (RKC_T_WIDTH, 2); }
+    if (prop == RKC_P_CAP) { return (RKC_T_CAP, 1); }
+    if (prop == RKC_P_JOIN) { return (RKC_T_JOIN, 1); }
+    if (prop == RKC_P_MITER) { return (RKC_T_MITER, 1); }
+    if (prop == RKC_P_DASHES) { return (RKC_T_DASH, 2); }
+    if (prop == RKC_P_DASH_OFFSET) { return (RKC_T_DASH_FROM, 2); }
+    if (prop == RKC_P_VISIBILITY) { return (RKC_T_HIDDEN, 1); }
+    if (prop == RKC_P_ORDER) { return (RKC_T_STROKE_FIRST, 1); }
+    if (prop == RKC_P_RENDERING) { return (RKC_T_CRISP, 1); }
+    if ((prop == RKC_P_FONT_SIZE) || (prop == RKC_P_FONT)) { return (RKC_T_FONT, 1); }
+    if (prop == RKC_P_OPACITY) { return (RKC_T_OPACITY, 1); }
+    if (prop == RKC_P_DISPLAY) { return (RKC_T_NONE, 1); }
+    if (prop == RKC_P_VECTOR) { return (RKC_T_FIXED, 1); }
+    if (prop == RKC_P_OVERFLOW) { return (RKC_T_CLIPS, 1); }
+    return (0, 0);
+}
+
+# The hash of the id in `url(#id)`, `url("#id")` at `p`, and the place after the `)`. The hash is 1 when the address
+# is another file's: nothing in this one answers to it. The place is 0 when it is no url().
+fn _rkc_url(p, end): (i64, i64) {
+    if (_rkc_is(p, end, "url(", 4) == 0) { return (0, 0); }
+    p = _rkc_skip(p + 4, end);
+    if (p >= end) { return (0, 0); }
+    var quote = load8(p);
+    if ((quote == 34) || (quote == 39)) { p = p + 1; } else { quote = 41; }
+    var from = p;
+    while (p < end) {
+        if (load8(p) == quote) { break; }
+        p = p + 1;
+    }
+    var n = p - from;
+    if (quote != 41) { p = _rkc_skip(p + 1, end); } else {
+        while (n > 0) {
+            if (_rkc_blank(load8(from + n - 1)) == 0) { break; }
+            n = n - 1;
+        }
+    }
+    if (p >= end) { return (0, 0); }
+    if (load8(p) != 41) { return (0, 0); }
+    if (n < 2) { return (p + 1, 1); }
+    if (load8(from) != 35) { return (p + 1, 1); }
+    return (p + 1, _rkc_hash(0, from + 1, n - 1, 0));
+}
+
+# A number or a percentage between 0 and 1: (1, value), or (0, 0).
+fn _rkc_part(p, end): (i64, f64) {
+    var q, v = _rkc_number(p, end);
+    if (q == 0) { return (0, 0.0); }
+    if (q < end) {
+        if (load8(q) != 37) { return (0, 0.0); }
+        v = v / 100.0;
+        if (q + 1 != end) { return (0, 0.0); }
+    }
+    if (v < 0.0) { v = 0.0; }
+    if (v > 1.0) { v = 1.0; }
+    return (1, v);
+}
+
+# A length that is all of [p, end): (1, value, 1 when it is a percentage), or (0, 0, 0).
+fn _rkc_whole_length(p, end): (i64, f64, i64) {
+    var q, v, unit = _rkc_length(p, end);
+    if ((q == 0) || (q != end)) { return (0, 0.0, 0); }
+    return (1, v, unit == RKC_U_PERCENT);
+}
+
+# font-size, from xx-small to xxx-large
+var _rkc_font_sizes: i64[8] = { 9, 10, 13, 16, 18, 24, 32, 48 };
+
+# A size of a font that is all of [p, end), where the parent's is `em`: (1, pixels), or (0, 0). `css`: by the rules of
+# `style`, where a number without a unit is none.
+fn _rkc_font_size(p, end, css, em: f64): (i64, f64) {
+    var k = _rkc_word(RKC_IN_KEYWORDS, p, end - p, 1);
+    if ((k >= RKC_K_XX_SMALL) && (k <= RKC_K_XXX_LARGE)) {
+        return (1, f64_from(_rkc_font_sizes[k - RKC_K_XX_SMALL]));
+    }
+    if (k == RKC_K_SMALLER) { return (1, em / 1.2); }
+    if (k == RKC_K_LARGER) { return (1, em * 1.2); }
+    var percents = _rkc_percents;
+    _rkc_em = em;
+    var q, v, unit = _rkc_length(p, end);
+    _rkc_percents = percents;
+    if ((q != end) || (v < 0.0) || ((css == 1) && (unit == RKC_U_NONE) && (v != 0.0))) { return (0, 0.0); }
+    if (unit == RKC_U_PERCENT) { v = v * em / 100.0; }
+    return (1, v);
+}
+
+# The size in `font`: the first word of it that is one, up to a `/`. Weights are numbers without a unit.
+fn _rkc_font(p, end, em: f64): (i64, f64) {
+    while (p < end) {
+        var n = 0;
+        while (p + n < end) {
+            if ((_rkc_blank(load8(p + n)) == 1) || (load8(p + n) == 47)) { break; }
+            n = n + 1;
+        }
+        if (n == 0) { break; }
+        var ok, v = _rkc_font_size(p, p + n, 1, em);
+        if (ok == 1) { return (1, v); }
+        p = _rkc_skip(p + n, end);
+    }
+    return (0, 0.0);
+}
+
+# `fill` and `stroke`. Writes the paint and what url() names. 1 when it could be read.
+fn _rkc_paint(p, end, to, ref): i64 {
+    var k = _rkc_word(RKC_IN_KEYWORDS, p, end - p, 1);
+    if (k == RKC_K_NONE) {
+        store64(to, RKC_NO_PAINT);
+        store64(ref, 0);
+        return 1;
+    }
+    var hash = 0;
+    var q, h = _rkc_url(p, end);
+    if (q != 0) {
+        hash = h;
+        p = _rkc_skip(q, end);
+        if ((p >= end) || (_rkc_word(RKC_IN_KEYWORDS, p, end - p, 1) == RKC_K_NONE)) {
+            store64(to, RKC_NO_PAINT);
+            store64(ref, hash);
+            return 1;
+        }
+    }
+    var r, v = _rkc_colour(p, end);
+    if ((r == 0) || (r != end)) { return 0; }
+    store64(to, v);
+    store64(ref, hash);
+    return 1;
+}
+
+# stroke-dasharray into the document's list (RkcDash), as _rkc_style_set
+fn _rkc_dashes(d, t, p, end): i64 {
+    var l = d + RKC_D_DASHES;
+    var was = load64(l + RKC_L_USED);
+    var n = 0;
+    var sum: f64[4];           # pixels and percent of all so far, and of the dashes without the gaps
+    for (var i = 0; i < 4; i += 1) { sum[i] = 0.0; }
+    loop {
+        var to = _rkc_room(load64(d + RKC_D_ALLOC), l, RKC_H_SIZE);
+        if (to == 0) { return 0 - 1; }
+        var e: *f64 = _rkc_floats(to);
+        e[2] = sum[0];
+        e[3] = sum[1];
+        store64(l + RKC_L_USED, load64(l + RKC_L_USED) + RKC_H_SIZE);
+        if (p >= end) { e[0] = sum[2]; e[1] = sum[3]; break; }
+        var q, v, unit = _rkc_length(p, end);
+        if ((q == 0) || (v < 0.0)) { store64(l + RKC_L_USED, was); return 0; }
+        if (load64(l + RKC_L_USED) > RKC_MAX_PATTERN * RKC_H_SIZE) { return 0 - 2; }
+        var pc = unit == RKC_U_PERCENT;
+        e[pc] = v;
+        e[1 - pc] = 0.0;
+        sum[pc] = sum[pc] + v;
+        if ((n & 1) == 0) { sum[pc + 2] = sum[pc + 2] + v; }
+        n = n + 1;
+        p = _rkc_gap(q, end);
+    }
+    # An odd number of them counts twice, and what was a gap is a dash then: half of all.
+    if ((n & 1) == 1) {
+        var last: *f64 = _rkc_floats(load64(l + RKC_L_AT) + was + n * RKC_H_SIZE);
+        last[0] = sum[0] * 0.5;
+        last[1] = sum[1] * 0.5;
+    }
+    store64(t + RKC_T_DASH, was / RKC_H_SIZE);
+    store64(t + RKC_T_DASH_N, n);
+    if (sum[0] + sum[1] <= 0.0) { store64(t + RKC_T_DASH_N, 0); }
+    return 1;
+}
+
+# Sets one property of style `t` from [p, end), which has no blanks around it. `up` is the parent's style, `d` the
+# document with its list of dashes, `css` whether it stands in `style`. 1 when the value could be read, 0 when it is
+# left as it was, -1 when there was no memory, -2 when there are too many dashes.
+fn _rkc_style_set(d, t, up, prop, p, end, css): i64 {
+    var k = _rkc_word(RKC_IN_KEYWORDS, p, end - p, 1);
+    if ((k == RKC_K_INHERIT) || (k == RKC_K_INITIAL) || (k == RKC_K_UNSET)) {
+        var at, n = _rkc_style_at(prop);
+        var start: i64[25];        # RKC_T_SIZE
+        _rkc_style_first(&start);
+        if ((k == RKC_K_INHERIT) || ((k == RKC_K_UNSET) && (at < RKC_T_OPACITY))) { memcpy(&start, up, RKC_T_SIZE); }
+        for (var i = 0; i < n; i += 1) { store64(t + at + i * 8, load64(&start + at + i * 8)); }
+        if (prop == RKC_P_FILL) { store64(t + RKC_T_FILL_REF, load64(&start + RKC_T_FILL_REF)); }
+        if (prop == RKC_P_STROKE) { store64(t + RKC_T_STROKE_REF, load64(&start + RKC_T_STROKE_REF)); }
+        return 1;
+    }
+    if ((prop == RKC_P_FONT_SIZE) || (prop == RKC_P_FONT)) {
+        var em: f64 = load64(up + RKC_T_FONT);
+        var ok = 0;
+        if (prop == RKC_P_FONT) {
+            var a, v = _rkc_font(p, end, em);
+            ok = a;
+            em = v;
+        } else {
+            var a, v = _rkc_font_size(p, end, css, em);
+            ok = a;
+            em = v;
+        }
+        if (ok == 1) { store64(t + RKC_T_FONT, em); }
+        return ok;
+    }
+    if (prop == RKC_P_FILL) { return _rkc_paint(p, end, t + RKC_T_FILL, t + RKC_T_FILL_REF); }
+    if (prop == RKC_P_STROKE) { return _rkc_paint(p, end, t + RKC_T_STROKE, t + RKC_T_STROKE_REF); }
+    if (prop == RKC_P_COLOR) {
+        var q, c = _rkc_colour(p, end);
+        if ((q == 0) || (q != end)) { return 0; }
+        if (c == RKC_CURRENT) { c = load64(up + RKC_T_COLOR); }
+        store64(t + RKC_T_COLOR, c);
+        return 1;
+    }
+    if ((prop == RKC_P_FILL_OPACITY) || (prop == RKC_P_STROKE_OPACITY) || (prop == RKC_P_OPACITY)) {
+        var ok, v = _rkc_part(p, end);
+        if (ok == 0) { return 0; }
+        var at, n = _rkc_style_at(prop);
+        store64(t + at, v);
+        return 1;
+    }
+    if (prop == RKC_P_STROKE_WIDTH) {
+        var ok, v, pc = _rkc_whole_length(p, end);
+        if ((ok == 0) || (v < 0.0)) { return 0; }
+        store64(t + RKC_T_WIDTH, v);
+        store64(t + RKC_T_WIDTH_PC, pc);
+        return 1;
+    }
+    if (prop == RKC_P_DASH_OFFSET) {
+        var ok, v, pc = _rkc_whole_length(p, end);
+        if (ok == 0) { return 0; }
+        store64(t + RKC_T_DASH_FROM, v);
+        store64(t + RKC_T_DASH_FROM_PC, pc);
+        return 1;
+    }
+    if (prop == RKC_P_MITER) {
+        var q, v = _rkc_number(p, end);
+        if ((q == 0) || (q != end) || (v < 1.0)) { return 0; }
+        store64(t + RKC_T_MITER, v);
+        return 1;
+    }
+    if (prop == RKC_P_DASHES) {
+        if (k == RKC_K_NONE) { store64(t + RKC_T_DASH_N, 0); return 1; }
+        return _rkc_dashes(d, t, p, end);
+    }
+    if (prop == RKC_P_FILL_RULE) {
+        if (k == RKC_K_NONZERO) { store64(t + RKC_T_FILL_RULE, SD_FILL_NONZERO); return 1; }
+        if (k == RKC_K_EVENODD) { store64(t + RKC_T_FILL_RULE, SD_FILL_EVEN_ODD); return 1; }
+        return 0;
+    }
+    if (prop == RKC_P_CAP) {
+        if (k == RKC_K_BUTT) { store64(t + RKC_T_CAP, SD_CAP_BUTT); return 1; }
+        if (k == RKC_K_ROUND) { store64(t + RKC_T_CAP, SD_CAP_ROUND); return 1; }
+        if (k == RKC_K_SQUARE) { store64(t + RKC_T_CAP, SD_CAP_SQUARE); return 1; }
+        return 0;
+    }
+    if (prop == RKC_P_JOIN) {
+        if (k == RKC_K_MITER) { store64(t + RKC_T_JOIN, SD_JOIN_MITER); return 1; }
+        if (k == RKC_K_ROUND) { store64(t + RKC_T_JOIN, SD_JOIN_ROUND); return 1; }
+        if (k == RKC_K_BEVEL) { store64(t + RKC_T_JOIN, SD_JOIN_BEVEL); return 1; }
+        return 0;
+    }
+    if (prop == RKC_P_VISIBILITY) {
+        if (k == RKC_K_VISIBLE) { store64(t + RKC_T_HIDDEN, 0); return 1; }
+        if ((k == RKC_K_HIDDEN) || (k == RKC_K_COLLAPSE)) { store64(t + RKC_T_HIDDEN, 1); return 1; }
+        return 0;
+    }
+    if (prop == RKC_P_ORDER) {
+        # The stroke is first when it is named before the fill; markers are not here.
+        var n = 0;
+        while (p + n < end) {
+            if (_rkc_blank(load8(p + n)) == 1) { break; }
+            n = n + 1;
+        }
+        k = _rkc_word(RKC_IN_KEYWORDS, p, n, 1);
+        if (k == RKC_K_MARKERS) {
+            p = _rkc_skip(p + n, end);
+            k = RKC_K_FILL;
+            if (_rkc_is(p, end, "stroke", 6) == 1) { k = RKC_K_STROKE; }
+        }
+        if ((k != RKC_K_NORMAL) && (k != RKC_K_FILL) && (k != RKC_K_STROKE)) { return 0; }
+        store64(t + RKC_T_STROKE_FIRST, k == RKC_K_STROKE);
+        return 1;
+    }
+    if (prop == RKC_P_RENDERING) {
+        var crisp = (_rkc_is(p, end, "crispedges", 10) == 1) || (_rkc_is(p, end, "optimizespeed", 13) == 1);
+        store64(t + RKC_T_CRISP, crisp);
+        return 1;
+    }
+    if (prop == RKC_P_DISPLAY) {
+        store64(t + RKC_T_NONE, k == RKC_K_NONE);
+        return 1;
+    }
+    if (prop == RKC_P_VECTOR) {
+        if ((k != RKC_K_NONE) && (k != RKC_K_NON_SCALING)) { return 0; }
+        store64(t + RKC_T_FIXED, k == RKC_K_NON_SCALING);
+        return 1;
+    }
+    if (prop == RKC_P_OVERFLOW) {
+        store64(t + RKC_T_CLIPS, (k != RKC_K_VISIBLE) && (k != RKC_K_AUTO));
+        return 1;
+    }
+    return 0;
+}
+
+# The next declaration of a `style` at `p`: its name from..name_end and its value value..value_end, without blanks
+# around them, and whether it says !important. Answers the place after it, or 0 at the end. `o` holds the five.
+enum RkcDecl {
+    RKC_C_NAME = 0;
+    RKC_C_NAME_N = 8;
+    RKC_C_VALUE = 16;
+    RKC_C_VALUE_END = 24;
+    RKC_C_IMPORTANT = 32;
+    RKC_C_SIZE = 40;
+}
+
+# Past blanks and /* comments */
+fn _rkc_css_skip(p, end): i64 {
+    loop {
+        p = _rkc_skip(p, end);
+        if (p + 2 > end) { return p; }
+        if (memeq(p, "/*", 2) == 0) { return p; }
+        p = p + 2;
+        while (p < end) {
+            if (p + 2 <= end) { if (memeq(p, "*/", 2) == 1) { p = p + 2; break; } }
+            p = p + 1;
+        }
+    }
+    return p;
+}
+
+fn _rkc_css_next(p, end, o): i64 {
+    store64(o + RKC_C_NAME_N, 0);
+    store64(o + RKC_C_IMPORTANT, 0);
+    p = _rkc_css_skip(p, end);
+    if (p >= end) { return 0; }
+    store64(o + RKC_C_NAME, p);
+    while (p < end) {
+        var c = load8(p);
+        var l = c | 32;
+        if (((l < 97) || (l > 122)) && (c != 45) && (c != 95) && (_rkc_digit(c) == 0)) { break; }
+        p = p + 1;
+    }
+    var n = p - load64(o + RKC_C_NAME);
+    p = _rkc_css_skip(p, end);
+    if (p < end) {
+        if (load8(p) == 58) {
+            p = _rkc_css_skip(p + 1, end);
+            store64(o + RKC_C_NAME_N, n);
+        }
+    }
+    store64(o + RKC_C_VALUE, p);
+    # To the `;` that stands in no brackets and no quotes
+    var deep = 0;
+    var to = p;
+    while (p < end) {
+        var c = load8(p);
+        if ((c == 59) && (deep == 0)) { break; }
+        if ((c == 34) || (c == 39)) {
+            p = p + 1;
+            while (p < end) {
+                if (load8(p) == c) { break; }
+                p = p + 1;
+            }
+            if (p >= end) { to = end; break; }
+        } elif (c == 40) {
+            deep = deep + 1;
+        } elif ((c == 41) && (deep > 0)) {
+            deep = deep - 1;
+        } elif (c == 47) {
+            var q = _rkc_css_skip(p, end);
+            if (q != p) { p = q; continue; }
+        }
+        p = p + 1;
+        if (_rkc_blank(c) == 0) { to = p; }
+    }
+    var value = load64(o + RKC_C_VALUE);
+    # "!important", with blanks or without
+    if (to - value >= 10) {
+        if (_rkc_is(to - 9, to, "important", 9) == 1) {
+            var q = to - 10;
+            while ((q > value) && (_rkc_blank(load8(q)) == 1)) { q = q - 1; }
+            if (load8(q) == 33) {
+                store64(o + RKC_C_IMPORTANT, 1);
+                while (q > value) {
+                    if (_rkc_blank(load8(q - 1)) == 0) { break; }
+                    q = q - 1;
+                }
+                to = q;
+            }
+        }
+    }
+    store64(o + RKC_C_VALUE_END, to);
+    return p + 1;
+}

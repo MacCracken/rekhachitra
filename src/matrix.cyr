@@ -1,0 +1,243 @@
+# matrix.cyr — transforms: six f64 a b c d e f, by which (x, y) becomes (a x + c y + e, b x + d y + f), and the lists of
+# them that `transform` holds.
+#
+# ⚠ Sines and cosines come from degrees between -45 and 45 and a fixed polynomial, so that a quarter turn is exact and
+# every processor draws the same pixels.
+
+fn _rkc_m_set(m: *f64, a: f64, b: f64, c: f64, d: f64, e: f64, f: f64): i64 {
+    m[0] = a;
+    m[1] = b;
+    m[2] = c;
+    m[3] = d;
+    m[4] = e;
+    m[5] = f;
+    return 0;
+}
+
+# m = m x n: n is what a point meets first.
+fn _rkc_m_mul(m: *f64, n: *f64): i64 {
+    var a: f64 = m[0] * n[0] + m[2] * n[1];
+    var b: f64 = m[1] * n[0] + m[3] * n[1];
+    var c: f64 = m[0] * n[2] + m[2] * n[3];
+    var d: f64 = m[1] * n[2] + m[3] * n[3];
+    var e: f64 = m[0] * n[4] + m[2] * n[5] + m[4];
+    var f: f64 = m[1] * n[4] + m[3] * n[5] + m[5];
+    return _rkc_m_set(m, a, b, c, d, e, f);
+}
+
+fn _rkc_m_copy(m: *f64, n: *f64): i64 { return _rkc_m_set(m, n[0], n[1], n[2], n[3], n[4], n[5]); }
+
+# 1 when all six are numbers below 1e30, for nothing that can be seen has others. A NaN is not below anything.
+fn _rkc_m_ok(m: *f64): i64 {
+    for (var i = 0; i < 6; i += 1) {
+        var v: f64 = m[i];
+        if (v < 0.0) { v = -v; }
+        if (v < 1000000000000000000000000000000.0) { continue; }
+        return 0;
+    }
+    return 1;
+}
+
+# The sine and the cosine of `d` degrees.
+fn _rkc_turn(d: f64): (f64, f64) {
+    d = f64_fmod(d, 360.0);
+    var q = f64_to(f64_floor(d / 90.0 + 0.5));
+    var x: f64 = (d - f64_from(q) * 90.0) * 0.017453292519943295;
+    var z: f64 = x * x;
+    var s: f64 = x * (1.0 - z / 6.0 * (1.0 - z / 20.0 * (1.0 - z / 42.0 * (1.0 - z / 72.0 * (1.0 - z / 110.0
+              * (1.0 - z / 156.0 * (1.0 - z / 210.0)))))));
+    var c: f64 = 1.0 - z / 2.0 * (1.0 - z / 12.0 * (1.0 - z / 30.0 * (1.0 - z / 56.0 * (1.0 - z / 90.0
+            * (1.0 - z / 132.0 * (1.0 - z / 182.0 * (1.0 - z / 240.0)))))));
+    q = q & 3;
+    if (q == 0) { return (s, c); }
+    if (q == 1) { return (c, -s); }
+    if (q == 2) { return (-s, -c); }
+    return (-c, s);
+}
+
+# An angle with its unit, in degrees. Without a unit only 0 is one.
+fn _rkc_arg(p, end): (i64, f64) {
+    var q, v = _rkc_number(p, end);
+    if (q == 0) { return (0, 0.0); }
+    if (_rkc_is(q, end, "deg", 3) == 1) { return (q + 3, v); }
+    if (_rkc_is(q, end, "rad", 3) == 1) { return (q + 3, v * 57.29577951308232); }
+    if (_rkc_is(q, end, "grad", 4) == 1) { return (q + 4, v * 0.9); }
+    if (_rkc_is(q, end, "turn", 4) == 1) { return (q + 4, v * 360.0); }
+    if (v != 0.0) { return (0, 0.0); }
+    return (q, v);
+}
+
+# The names of the functions in a list of transforms, and which of them have arguments with a unit
+var _RKC_TRANSFORMS = "matrix|translate|scale|rotate|skewx|skewy|translatex|translatey|scalex|scaley|skew|";
+
+enum RkcTransform {
+    RKC_M_MATRIX = 0;
+    RKC_M_TRANSLATE;
+    RKC_M_SCALE;
+    RKC_M_ROTATE;
+    RKC_M_SKEW_X;
+    RKC_M_SKEW_Y;
+    RKC_M_TRANSLATE_X;         # only in `style`, from here on
+    RKC_M_TRANSLATE_Y;
+    RKC_M_SCALE_X;
+    RKC_M_SCALE_Y;
+    RKC_M_SKEW;
+    RKC_M_NO;
+}
+
+# Which one the name p[0..n) is. `fold`: capitals count as small letters, as in CSS.
+fn _rkc_transform_name(p, n, fold): i64 {
+    var list = _RKC_TRANSFORMS;
+    var id = 0;
+    while (load8(list) != 0) {
+        var k = 0;
+        while (load8(list + k) != 124) { k = k + 1; }
+        if ((k == n) && (_rkc_is(p, p + n, list, n) == 1)) {
+            if (fold == 1) { return id; }
+            # In an attribute the X and the Y of `skewX` and `skewY` alone are capitals.
+            for (var i = 0; i < n; i += 1) {
+                var big = (load8(p + i) < 97);
+                if (big != ((i == 4) && (id >= RKC_M_SKEW_X))) { return RKC_M_NO; }
+            }
+            if (id > RKC_M_SKEW_Y) { return RKC_M_NO; }
+            return id;
+        }
+        list = list + k + 1;
+        id = id + 1;
+    }
+    return RKC_M_NO;
+}
+
+# One argument of the function `f` in `style`: the place after it and the value, or (0, 0). `whole` is what a percentage
+# is of, when it moves something.
+fn _rkc_transform_arg(p, end, f, whole: f64): (i64, f64) {
+    if ((f == RKC_M_MATRIX) || (f == RKC_M_SCALE) || (f == RKC_M_SCALE_X) || (f == RKC_M_SCALE_Y)) {
+        var q, v = _rkc_number(p, end);
+        if ((q == 0) || (q >= end) || (f == RKC_M_MATRIX)) { return (q, v); }
+        if (load8(q) == 37) { return (q + 1, v / 100.0); }
+        return (q, v);
+    }
+    var moves = (f == RKC_M_TRANSLATE) || (f == RKC_M_TRANSLATE_X) || (f == RKC_M_TRANSLATE_Y);
+    if (moves == 1) {
+        var l, w, unit = _rkc_length(p, end);
+        if (unit == RKC_U_PERCENT) { return (l, w * whole / 100.0); }
+        if ((unit == RKC_U_NONE) && (w != 0.0)) { return (0, 0.0); }
+        return (l, w);
+    }
+    var q, v = _rkc_arg(p, end);
+    return (q, v);
+}
+
+# m = m x the list in [p, end). Answers 1 when there was no fault in it. In an attribute what stands before one counts,
+# by SVG 2. `css`: by the rules of `style`, where a length and an angle have units, arguments a comma between them and
+# functions none, and where (w, h) is what percentages are of.
+fn _rkc_transform(p, end, css, w: f64, h: f64, m: *f64): i64 {
+    var v: f64[6];
+    var t: f64[6];
+    loop {
+        if (css == 1) { p = _rkc_skip(p, end); } else { p = _rkc_gap(p, end); }
+        if (p >= end) { return 1; }
+        var name = p;
+        while (p < end) {
+            var k = load8(p) | 32;
+            if ((k < 97) || (k > 122)) { break; }
+            p = p + 1;
+        }
+        var f = _rkc_transform_name(name, p - name, css);
+        if (css == 0) { p = _rkc_skip(p, end); }
+        if (p >= end) { return 0; }
+        if ((load8(p) != 40) || (f == RKC_M_NO)) { return 0; }
+        p = _rkc_skip(p + 1, end);
+        var n = 0;
+        loop {
+            if (p >= end) { return 0; }
+            if (load8(p) == 41) { p = p + 1; break; }
+            if (n == 6) { return 0; }
+            if (css == 0) {
+                if (n > 0) { p = _rkc_gap(p, end); }
+                var q, a = _rkc_number(p, end);
+                if (q == 0) { return 0; }
+                v[n] = a;
+                p = _rkc_skip(q, end);
+            } else {
+                if (n > 0) {
+                    if (load8(p) != 44) { return 0; }
+                    p = _rkc_skip(p + 1, end);
+                }
+                var whole: f64 = w;
+                if ((n == 1) || (f == RKC_M_TRANSLATE_Y)) { whole = h; }
+                var q, a = _rkc_transform_arg(p, end, f, whole);
+                if (q == 0) { return 0; }
+                v[n] = a;
+                p = _rkc_skip(q, end);
+            }
+            n = n + 1;
+        }
+        # How many there may be: one, or two, or what stands here
+        var most = 1;
+        if ((f == RKC_M_TRANSLATE) || (f == RKC_M_SCALE) || (f == RKC_M_SKEW)) { most = 2; }
+        if (f == RKC_M_MATRIX) {
+            if (n != 6) { return 0; }
+        } elif ((f == RKC_M_ROTATE) && (css == 0) && (n == 3)) {
+            most = 3;
+        } elif ((n < 1) || (n > most)) {
+            return 0;
+        }
+        _rkc_m_set(&t, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+        if (f == RKC_M_MATRIX) {
+            _rkc_m_copy(&t, &v);
+        } elif (f == RKC_M_TRANSLATE) {
+            t[4] = v[0];
+            if (n == 2) { t[5] = v[1]; }
+        } elif (f == RKC_M_SCALE) {
+            t[0] = v[0];
+            t[3] = v[n - 1];
+        } elif (f == RKC_M_ROTATE) {
+            if (n == 1) { v[1] = 0.0; v[2] = 0.0; }
+            var s, c = _rkc_turn(v[0]);
+            _rkc_m_set(&t, c, s, -s, c, v[1] - c * v[1] + s * v[2], v[2] - s * v[1] - c * v[2]);
+        } elif (f == RKC_M_TRANSLATE_X) {
+            t[4] = v[0];
+        } elif (f == RKC_M_TRANSLATE_Y) {
+            t[5] = v[0];
+        } elif (f == RKC_M_SCALE_X) {
+            t[0] = v[0];
+        } elif (f == RKC_M_SCALE_Y) {
+            t[3] = v[0];
+        } else {
+            # skewX, skewY, and skew, which has the one and may have the other
+            for (var i = 0; i < n; i += 1) {
+                var s, c = _rkc_turn(v[i]);
+                if ((f == RKC_M_SKEW_Y) || (i == 1)) { t[1] = s / c; } else { t[2] = s / c; }
+            }
+        }
+        _rkc_m_mul(m, &t);
+    }
+    return 0;
+}
+
+# 1 when a box with straight edges has straight edges after it: not turned at all, or by quarters.
+fn _rkc_m_straight(m: *f64): i64 {
+    return ((m[1] == 0.0) && (m[2] == 0.0)) || ((m[0] == 0.0) && (m[3] == 0.0));
+}
+
+# The box x0 y0 x1 y1 at `b` after the transform: the box around it.
+fn _rkc_m_box(m: *f64, b: *f64, to: *f64): i64 {
+    var x0: f64 = m[4];
+    var x1: f64 = m[4];
+    var y0: f64 = m[5];
+    var y1: f64 = m[5];
+    for (var i = 0; i < 2; i += 1) {
+        var u: f64 = m[i * 2] * b[i];
+        var v: f64 = m[i * 2] * b[i + 2];
+        if (u < v) { x0 = x0 + u; x1 = x1 + v; } else { x0 = x0 + v; x1 = x1 + u; }
+        u = m[i * 2 + 1] * b[i];
+        v = m[i * 2 + 1] * b[i + 2];
+        if (u < v) { y0 = y0 + u; y1 = y1 + v; } else { y0 = y0 + v; y1 = y1 + u; }
+    }
+    to[0] = x0;
+    to[1] = y0;
+    to[2] = x1;
+    to[3] = y1;
+    return 0;
+}

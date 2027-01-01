@@ -9,36 +9,32 @@
 
 ## 0.1.0 — icons
 
-- [x] Whether bytes are an SVG (`rkc_is_svg`).
-- [ ] A reader for the XML that an SVG is written in, by the rules of [ADR 001](../adr/001-a-drawing-and-no-program.md).
-- [ ] `<svg>` with `viewBox`, `width`, `height` and `preserveAspectRatio`; `<g>`; `<path>` with every command, arcs as well; `<rect>` with
-      round corners, `<circle>`, `<ellipse>`, `<line>`, `<polyline>`, `<polygon>`.
-- [ ] `transform`. Fill and stroke with their rules, widths, ends, joins and dashes, and `opacity`, as attributes and in `style`.
-- [ ] Colours: by name, `#rgb`, `#rrggbb`, `rgb()`, `none`, and `currentColor`, which the program gives: that is how an icon takes the ink of
-      the theme.
-- [ ] Draws into a surface of sadish, and as coverage alone, for a program that puts the colour on itself.
-- [ ] A file is read once and drawn at many sizes. Memory is asked for when it is read, and freed in one call.
-- [ ] What it does not know is passed over and can be asked for by name, so that voyager's `--needs` can list it.
+Done: what it can is in the [README](../../README.md), how it was decided in ADR [002](../adr/002-numbers-and-arcs.md) and
+[003](../adr/003-strokes-and-edges.md), and how near it is to Chromium in the README and ADR 003.
 
-To be decided first:
-- **In which numbers it counts.** sadish has 16.16. A drawing may have coordinates in the tens of thousands under a scale of a tenth, as those
-  made by potrace have. Likely `f64` until the last step, and 16.16 for the size that is drawn.
-- **Where arcs become curves.** Here, or as a new verb of sadish, whose roadmap has the same question open and wants it settled before its 1.0.
+What is left before it can be called done:
+- [ ] The fuzzer for a night, and not for minutes.
+- [ ] One run of `scripts/gates.sh` where nothing else is running, and the times in [benchmarks](../benchmarks.md) from such a machine.
+- [ ] An icon on a screen of AGNOS, drawn by crab or aethersafha. So far the suites have passed there, in QEMU (1.59.2, 2027-01-01).
 
-Done when a set of icons and a few hundred files from elsewhere agree with what Chromium draws, at 16, 24, 44 and 256 pixels, and a fuzzer has
-found nothing in a night. In the tests the bytes end where a page of memory ends, so that a read past them stops the test.
+Passed over on purpose, for it is rare: `transform-origin`, the three-dimensional transforms, `calc()` and `var()`, units of the window, a `\` in
+`style`, `all`, `border` and `padding` of the outermost `<svg>`, a `background` with a picture, and an inner `<svg>` that is turned by less than
+a quarter and cuts off. Each of them is named, so that one can see when they are not rare any more.
 
 ## 0.2.0 — logos
 
-- [ ] Gradients, linear and radial, with their units, transforms and spreads; one that takes its stops from another.
+- [ ] Gradients, linear and radial, with their units, transforms and spreads; one that takes its stops from another. Of 219 files that
+      needed something, 45 needed this.
 - [ ] `<defs>`, `<use>` and `<symbol>` within the file. ⚠ With a limit on what one may stand for when it is unfolded.
 - [ ] `<clipPath>`, and patterns.
+- [ ] Maps and charts faster. Each shape has a canvas of its own, and filling and laying it on are a pass each.
 - [ ] Inside a web page: an `<svg>` that voyager has read already as a part of it. Its tree comes in from there and not from bytes.
 
 ## 0.3.0 — the rest of a page's pictures
 
 - [ ] `<text>` through rekha.
-- [ ] `<style>` with selectors, `<mask>`, and the filters that are in use. Which those are, voyager's survey is to count.
+- [ ] `<style>` with selectors, `<mask>`, and the filters that are in use. Which those are, voyager's survey is to count. ⚠ Of the same 219 files
+      44 had a `<style>`, and without it they are often black where they should be empty. It may be worth more than `<clipPath>` and patterns.
 
 ## 1.0.0
 

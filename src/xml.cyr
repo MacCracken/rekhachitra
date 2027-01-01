@@ -1,0 +1,599 @@
+# xml.cyr — the XML that an SVG is written in: one tag after the other, and nothing that is not well-formed.
+#
+# As strict as a browser, for a file that one program draws and another does not helps nobody: scripts/cases.py has
+# fifty such files, and Chromium's answer to each. What a DOCTYPE declares is never read (ADR 001): XML's five
+# entities and those by number count, any other is an error. UTF-8 only.
+
+enum RkcXml {
+    RKC_X_SRC = 0;
+    RKC_X_LEN = 8;
+    RKC_X_POS = 16;
+    RKC_X_ERR = 24;            # an RkcErr, and the place it is at
+    RKC_X_ERR_AT = 32;
+    RKC_X_DEPTH = 40;          # elements that are open
+    RKC_X_EMPTY = 48;          # 1: the last tag was <a/>, and its end is still to be told
+    RKC_X_ROOT = 56;           # 1: the first element has begun
+    RKC_X_ATTR_N = 64;
+    RKC_X_SPACE_N = 72;
+    RKC_X_DECLARED = 80;       # 1: some namespace has been declared
+    RKC_X_OPEN = 88;           # names of the open elements: place and length in the file
+    RKC_X_ATTRS = 96;
+    RKC_X_SPACES = 104;
+    RKC_X_TEXT = 112;          # 1: the text before this tag was not all blank
+    RKC_X_NAME = 120;          # the last element's name after its prefix: address and length
+    RKC_X_NAME_N = 128;
+    RKC_X_IS_SVG = 136;        # 1: its namespace is SVG's, or the file declares none
+    RKC_X_BYTES = 144;         # an RkcList: values with entities in them, written out
+    RKC_X_ALLOC = 168;
+    RKC_X_TAG = 176;           # where the last tag began
+    RKC_X_SIZE = 184;
+}
+
+enum RkcAttr {
+    RKC_A_NAME = 0;            # after its prefix
+    RKC_A_NAME_N = 8;
+    RKC_A_PREFIX_N = 16;       # the prefix stands before the name, with its colon. 0: there is none.
+    RKC_A_VALUE = 24;
+    RKC_A_VALUE_N = 32;
+    RKC_A_HASH = 40;           # of the whole name
+    RKC_A_COOKED = 48;         # 1: the value has entities, and RKC_A_VALUE is a place in RKC_X_BYTES until all are read
+    RKC_A_PROP = 56;           # an RkcProp: see _rkc_attributes
+    RKC_A_SIZE = 64;
+}
+
+enum RkcSpace { RKC_S_PREFIX = 0; RKC_S_PREFIX_N = 8; RKC_S_SVG = 16; RKC_S_DEPTH = 24; RKC_S_SIZE = 32; }
+
+enum RkcEvent { RKC_V_ERROR = 0; RKC_V_OPEN = 1; RKC_V_CLOSE = 2; RKC_V_END = 3; }
+
+fn _rkc_xml_begin(x, a, src, len): i64 {
+    memset(x, 0, RKC_X_SIZE);
+    store64(x + RKC_X_ALLOC, a);
+    store64(x + RKC_X_SRC, src);
+    store64(x + RKC_X_LEN, len);
+    store64(x + RKC_X_OPEN, _rkc_take(a, RKC_MAX_DEPTH * 16));
+    store64(x + RKC_X_ATTRS, _rkc_take(a, RKC_MAX_ATTRS * RKC_A_SIZE));
+    store64(x + RKC_X_SPACES, _rkc_take(a, RKC_MAX_SPACES * RKC_S_SIZE));
+    if ((load64(x + RKC_X_OPEN) == 0) || (load64(x + RKC_X_ATTRS) == 0) || (load64(x + RKC_X_SPACES) == 0)) {
+        return RKC_ERR_MEMORY;
+    }
+    return RKC_OK;
+}
+
+fn _rkc_xml_end(x): i64 {
+    var a = load64(x + RKC_X_ALLOC);
+    _rkc_give(a, load64(x + RKC_X_OPEN), RKC_MAX_DEPTH * 16);
+    _rkc_give(a, load64(x + RKC_X_ATTRS), RKC_MAX_ATTRS * RKC_A_SIZE);
+    _rkc_give(a, load64(x + RKC_X_SPACES), RKC_MAX_SPACES * RKC_S_SIZE);
+    _rkc_drop(a, x + RKC_X_BYTES);
+    return 0;
+}
+
+fn _rkc_xml_error(x, code, at): i64 {
+    store64(x + RKC_X_ERR, code);
+    store64(x + RKC_X_ERR_AT, at);
+    return RKC_V_ERROR;
+}
+
+# The line of src[at], from 1 on. A carriage return alone ends one as well.
+fn _rkc_line(src, len, at): i64 {
+    var line = 1;
+    if (at > len) { at = len; }
+    for (var i = 0; i < at; i += 1) {
+        var c = load8(src + i);
+        if (c == 10) {
+            line = line + 1;
+        } elif (c == 13) {
+            if (i + 1 >= len) { line = line + 1; } elif (load8(src + i + 1) != 10) { line = line + 1; }
+        }
+    }
+    return line;
+}
+
+# A character that XML allows.
+fn _rkc_char_ok(c): i64 {
+    if (c < 32) { return (c == 9) || (c == 10) || (c == 13); }
+    if (c < 0xD800) { return 1; }
+    return ((c >= 0xE000) && (c <= 0xFFFD)) || ((c >= 0x10000) && (c <= 0x10FFFF));
+}
+
+# Every byte is a part of a character in UTF-8 that XML allows: -1, or the place of the first one that is not.
+fn _rkc_utf8_bad(src, len): i64 {
+    var i = 0;
+    while (i < len) {
+        if (i + 8 <= len) {
+            # Eight at once when none is over 127 or under 32
+            var w = load64(src + i);
+            if (((w | (w - 0x2020202020202020)) & 0x8080808080808080) == 0) { i = i + 8; continue; }
+        }
+        var c = load8(src + i);
+        if (c < 128) {
+            if (_rkc_char_ok(c) == 0) { return i; }
+            i = i + 1;
+            continue;
+        }
+        var n = 0;
+        var least = 0x80;
+        if ((c & 0xE0) == 0xC0) { n = 1; c = c & 31; }
+        elif ((c & 0xF0) == 0xE0) { n = 2; c = c & 15; least = 0x800; }
+        elif ((c & 0xF8) == 0xF0) { n = 3; c = c & 7; least = 0x10000; }
+        if ((n == 0) || (i + n >= len)) { return i; }
+        for (var k = 1; k <= n; k += 1) {
+            var b = load8(src + i + k);
+            if ((b & 0xC0) != 0x80) { return i; }
+            c = (c << 6) | (b & 63);
+        }
+        if ((c < least) || (_rkc_char_ok(c) == 0)) { return i; }
+        i = i + n + 1;
+    }
+    return 0 - 1;
+}
+
+fn _rkc_name_start(c): i64 {
+    var l = c | 32;
+    return ((l >= 97) && (l <= 122)) || (c == 95) || (c == 58) || (c >= 128);
+}
+
+# The place after the name at `i`, or `i` when there is none.
+fn _rkc_name(src, len, i): i64 {
+    if (i >= len) { return i; }
+    if (_rkc_name_start(load8(src + i)) == 0) { return i; }
+    while (i < len) {
+        var c = load8(src + i);
+        if ((_rkc_name_start(c) == 0) && (_rkc_digit(c) == 0) && (c != 45) && (c != 46)) { break; }
+        i = i + 1;
+    }
+    return i;
+}
+
+# An entity at src[i], which is the `&`: the place after it and its character, or 0 when it is none of XML's own.
+fn _rkc_entity(src, len, i): (i64, i64) {
+    i = i + 1;
+    if (i + 2 < len) {
+        if (load8(src + i) == 35) {
+            var c = 0;
+            var base = 10;
+            i = i + 1;
+            if (load8(src + i) == 120) { base = 16; i = i + 1; }
+            var from = i;
+            while (i < len) {
+                var k = load8(src + i);
+                var v = 99;
+                if (_rkc_hex(k) >= 0) { v = _rkc_hex(k); }
+                if (v >= base) { break; }
+                if (c < 0x110000) { c = c * base + v; }
+                i = i + 1;
+            }
+            if ((i == from) || (i >= len)) { return (0, 0); }
+            if ((load8(src + i) != 59) || (_rkc_char_ok(c) == 0)) { return (0, 0); }
+            return (i + 1, c);
+        }
+        if (i + 3 <= len) {
+            if (memeq(src + i, "lt;", 3) == 1) { return (i + 3, 60); }
+            if (memeq(src + i, "gt;", 3) == 1) { return (i + 3, 62); }
+        }
+        if (i + 4 <= len) { if (memeq(src + i, "amp;", 4) == 1) { return (i + 4, 38); } }
+        if (i + 5 <= len) {
+            if (memeq(src + i, "quot;", 5) == 1) { return (i + 5, 34); }
+            if (memeq(src + i, "apos;", 5) == 1) { return (i + 5, 39); }
+        }
+    }
+    return (0, 0);
+}
+
+# The character `c` in UTF-8 at `to`: its bytes.
+fn _rkc_utf8_put(to, c): i64 {
+    if (c < 0x80) { store8(to, c); return 1; }
+    if (c < 0x800) {
+        store8(to, 0xC0 | (c >> 6));
+        store8(to + 1, 0x80 | (c & 63));
+        return 2;
+    }
+    if (c < 0x10000) {
+        store8(to, 0xE0 | (c >> 12));
+        store8(to + 1, 0x80 | ((c >> 6) & 63));
+        store8(to + 2, 0x80 | (c & 63));
+        return 3;
+    }
+    store8(to, 0xF0 | (c >> 18));
+    store8(to + 1, 0x80 | ((c >> 12) & 63));
+    store8(to + 2, 0x80 | ((c >> 6) & 63));
+    store8(to + 3, 0x80 | (c & 63));
+    return 4;
+}
+
+# A comment whose `<!--` is before `i`: the place after it, or 0. There is no `--` in one.
+fn _rkc_xml_comment(src, len, i): i64 {
+    i = _rkc_past(src, len, i, "--", 2);
+    if ((i == 0) || (i >= len)) { return 0; }
+    if (load8(src + i) != 62) { return 0; }
+    return i + 1;
+}
+
+# `<?…?>` whose `<?` is before `i`: the place after it, or 0. Its name is not `xml`, in any letters.
+fn _rkc_xml_instruction(src, len, i): i64 {
+    var n = _rkc_name(src, len, i);
+    if (n == i) { return 0; }
+    if ((n - i == 3) && (_rkc_is(src + i, src + n, "xml", 3) == 1)) { return 0; }
+    if (n + 2 > len) { return 0; }
+    if ((_rkc_blank(load8(src + n)) == 0) && (load8(src + n) != 63)) { return 0; }
+    return _rkc_past(src, len, n, "?>", 2);
+}
+
+# `<?xml version="1.0" encoding="…"?>` at the very beginning: the place after it, or an error.
+fn _rkc_xml_declaration(x, src, len, i): i64 {
+    var from = i;
+    var end = _rkc_past(src, len, i, "?>", 2);
+    if (end == 0) { _rkc_xml_error(x, RKC_ERR_END, len); return 0; }
+    i = _rkc_skip(src + i + 5, src + end) - src;
+    if (i + 7 <= end) { if (memeq(src + i, "version", 7) == 1) { from = 0 - 1; } }
+    if (from >= 0) { _rkc_xml_error(x, RKC_ERR_XML, from); return 0; }
+    var e = _rkc_past(src, end, i, "encoding", 8);
+    if (e != 0) {
+        e = _rkc_skip(src + e, src + end) - src;
+        if (load8(src + e) != 61) { _rkc_xml_error(x, RKC_ERR_XML, e); return 0; }
+        e = _rkc_skip(src + e + 1, src + end) - src + 1;
+        var known = (_rkc_is(src + e, src + end, "utf-8", 5) == 1) || (_rkc_is(src + e, src + end, "us-ascii", 8) == 1);
+        # Another one does not matter as long as no byte needs it. Many a drawing program wrote ISO-8859-1 into all.
+        if (known == 0) {
+            for (var k = 0; k < len; k += 1) {
+                if (load8(src + k) > 127) { _rkc_xml_error(x, RKC_ERR_ENCODING, e); return 0; }
+            }
+        }
+    }
+    return end;
+}
+
+# Text from src[i] to the next `<`: its place, or -1 with the error told.
+fn _rkc_xml_text(x, src, len, i): i64 {
+    var inside = load64(x + RKC_X_DEPTH) > 0;
+    while (i < len) {
+        var c = load8(src + i);
+        if (c == 60) { return i; }
+        if (_rkc_blank(c) == 0) {
+            if (inside == 0) {
+                var code = RKC_ERR_XML;
+                if (load64(x + RKC_X_ROOT) == 0) { code = RKC_ERR_NOT_SVG; }
+                _rkc_xml_error(x, code, i);
+                return 0 - 1;
+            }
+            store64(x + RKC_X_TEXT, 1);
+            if (c == 38) {
+                var e, ch = _rkc_entity(src, len, i);
+                if (e == 0) { _rkc_xml_error(x, RKC_ERR_ENTITY, i); return 0 - 1; }
+                i = e;
+                continue;
+            }
+            if ((c == 93) && (i + 3 <= len)) {
+                if (memeq(src + i, "]]>", 3) == 1) { _rkc_xml_error(x, RKC_ERR_XML, i); return 0 - 1; }
+            }
+        }
+        i = i + 1;
+    }
+    return i;
+}
+
+# The values with entities, written out into RKC_X_BYTES.
+fn _rkc_xml_cook(x): i64 {
+    var n = load64(x + RKC_X_ATTR_N);
+    var at = load64(x + RKC_X_ATTRS);
+    var need = 0;
+    for (var i = 0; i < n; i += 1) {
+        var t = at + i * RKC_A_SIZE;
+        if (load64(t + RKC_A_COOKED) == 1) { need = need + load64(t + RKC_A_VALUE_N); }
+    }
+    if (need == 0) { return RKC_OK; }
+    store64(x + RKC_X_BYTES + RKC_L_USED, 0);
+    var to = _rkc_room(load64(x + RKC_X_ALLOC), x + RKC_X_BYTES, need);
+    if (to == 0) { return RKC_ERR_MEMORY; }
+    for (var i = 0; i < n; i += 1) {
+        var t = at + i * RKC_A_SIZE;
+        if (load64(t + RKC_A_COOKED) == 0) { continue; }
+        var from = load64(t + RKC_A_VALUE);
+        var len = load64(t + RKC_A_VALUE_N);
+        store64(t + RKC_A_VALUE, to);
+        var k = 0;
+        var begin = to;
+        while (k < len) {
+            var c = load8(from + k);
+            if (c == 38) {
+                # What it stands for is never longer than it is.
+                var e, ch = _rkc_entity(from, len, k);
+                to = to + _rkc_utf8_put(to, ch);
+                k = e;
+            } else {
+                store8(to, c);
+                to = to + 1;
+                k = k + 1;
+            }
+        }
+        store64(t + RKC_A_VALUE_N, to - begin);
+    }
+    return RKC_OK;
+}
+
+# Whether the prefix p[0..n) is declared, and is SVG's: -1 when nothing declares it.
+fn _rkc_xml_space(x, p, n): i64 {
+    var at = load64(x + RKC_X_SPACES);
+    var i = load64(x + RKC_X_SPACE_N) - 1;
+    while (i >= 0) {
+        var s = at + i * RKC_S_SIZE;
+        if (load64(s + RKC_S_PREFIX_N) == n) {
+            if ((n == 0) || (memeq(load64(s + RKC_S_PREFIX), p, n) == 1)) { return load64(s + RKC_S_SVG); }
+        }
+        i = i - 1;
+    }
+    return 0 - 1;
+}
+
+# Where the prefix of the name p[0..n) ends: its length with the colon, 0 without one, -1 when the name is none.
+fn _rkc_prefix(p, n): i64 {
+    var at = 0;
+    for (var i = 0; i < n; i += 1) {
+        if (load8(p + i) == 58) {
+            if ((at > 0) || (i == 0) || (i == n - 1)) { return 0 - 1; }
+            at = i + 1;
+        }
+    }
+    if (at > 0) { if (_rkc_name_start(load8(p + at)) == 0) { return 0 - 1; } }
+    return at;
+}
+
+# The attributes of a start tag: what they declare, and that each prefix is declared. Then the same for the element.
+fn _rkc_xml_names(x, name, name_n, at0): i64 {
+    var n = load64(x + RKC_X_ATTR_N);
+    var at = load64(x + RKC_X_ATTRS);
+    var i = 0;
+    while (i < n) {
+        var t = at + i * RKC_A_SIZE;
+        var pre = load64(t + RKC_A_PREFIX_N);
+        var nm = load64(t + RKC_A_NAME);
+        var nn = load64(t + RKC_A_NAME_N);
+        var is = 0;
+        if (pre == 6) { is = memeq(nm - 6, "xmlns:", 6); }
+        if ((pre == 0) && (nn == 5)) { is = memeq(nm, "xmlns", 5); }
+        if (is == 1) {
+            if (load64(x + RKC_X_SPACE_N) >= RKC_MAX_SPACES) { return _rkc_xml_error(x, RKC_ERR_ATTRS, at0); }
+            var s = load64(x + RKC_X_SPACES) + load64(x + RKC_X_SPACE_N) * RKC_S_SIZE;
+            store64(x + RKC_X_SPACE_N, load64(x + RKC_X_SPACE_N) + 1);
+            store64(x + RKC_X_DECLARED, 1);
+            store64(s + RKC_S_PREFIX, nm);
+            store64(s + RKC_S_PREFIX_N, nn);
+            if (pre == 0) { store64(s + RKC_S_PREFIX_N, 0); }
+            store64(s + RKC_S_DEPTH, load64(x + RKC_X_DEPTH));
+            store64(s + RKC_S_SVG, 0);
+            if (load64(t + RKC_A_VALUE_N) == 26) {
+                store64(s + RKC_S_SVG, memeq(load64(t + RKC_A_VALUE), "http://www.w3.org/2000/svg", 26));
+            }
+        }
+        i = i + 1;
+    }
+    var declared = load64(x + RKC_X_DECLARED);
+    i = 0;
+    while ((i < n) && (declared == 1)) {
+        var t = at + i * RKC_A_SIZE;
+        var pre = load64(t + RKC_A_PREFIX_N);
+        if (pre > 0) {
+            var p = load64(t + RKC_A_NAME) - pre;
+            var own = ((pre == 6) && (memeq(p, "xmlns:", 6) == 1)) || ((pre == 4) && (memeq(p, "xml:", 4) == 1));
+            if (own == 0) {
+                if (_rkc_xml_space(x, p, pre - 1) < 0) { return _rkc_xml_error(x, RKC_ERR_PREFIX, at0); }
+            }
+        }
+        i = i + 1;
+    }
+    var pn = _rkc_prefix(name, name_n);
+    if (pn < 0) { return _rkc_xml_error(x, RKC_ERR_XML, at0); }
+    store64(x + RKC_X_NAME, name + pn);
+    store64(x + RKC_X_NAME_N, name_n - pn);
+    var is_svg = 1;
+    if (declared == 1) {
+        var k = pn - 1;
+        if (pn == 0) { k = 0; }
+        is_svg = _rkc_xml_space(x, name, k);
+        if (is_svg < 0) {
+            if (pn > 0) { return _rkc_xml_error(x, RKC_ERR_PREFIX, at0); }
+            is_svg = 0;
+        }
+    }
+    store64(x + RKC_X_IS_SVG, is_svg);
+    return RKC_V_OPEN;
+}
+
+# A start tag whose `<` is at src[i].
+fn _rkc_xml_open(x, src, len, i): i64 {
+    var at0 = i;
+    i = i + 1;
+    var end = _rkc_name(src, len, i);
+    if (end == i) { return _rkc_xml_error(x, RKC_ERR_XML, at0); }
+    var name = src + i;
+    var name_n = end - i;
+    if (load64(x + RKC_X_DEPTH) >= RKC_MAX_DEPTH) { return _rkc_xml_error(x, RKC_ERR_DEPTH, at0); }
+    i = end;
+    var n = 0;
+    var attrs = load64(x + RKC_X_ATTRS);
+    var cooked = 0;
+    store64(x + RKC_X_ATTR_N, 0);
+    loop {
+        var was = i;
+        i = _rkc_skip(src + i, src + len) - src;
+        if (i >= len) { return _rkc_xml_error(x, RKC_ERR_END, len); }
+        var c = load8(src + i);
+        if (c == 62) { i = i + 1; break; }
+        if (c == 47) {
+            if (i + 1 >= len) { return _rkc_xml_error(x, RKC_ERR_END, len); }
+            if (load8(src + i + 1) != 62) { return _rkc_xml_error(x, RKC_ERR_XML, i); }
+            store64(x + RKC_X_EMPTY, 1);
+            i = i + 2;
+            break;
+        }
+        end = _rkc_name(src, len, i);
+        if ((end == i) || (was == i)) { return _rkc_xml_error(x, RKC_ERR_XML, i); }
+        if (n >= RKC_MAX_ATTRS) { return _rkc_xml_error(x, RKC_ERR_ATTRS, i); }
+        var t = attrs + n * RKC_A_SIZE;
+        var pre = _rkc_prefix(src + i, end - i);
+        if (pre < 0) { return _rkc_xml_error(x, RKC_ERR_XML, i); }
+        store64(t + RKC_A_NAME, src + i + pre);
+        store64(t + RKC_A_NAME_N, end - i - pre);
+        store64(t + RKC_A_PREFIX_N, pre);
+        var h = _rkc_hash(0, src + i, end - i, 0);
+        store64(t + RKC_A_HASH, h);
+        for (var k = 0; k < n; k += 1) {
+            if (load64(attrs + k * RKC_A_SIZE + RKC_A_HASH) == h) { return _rkc_xml_error(x, RKC_ERR_XML, i); }
+        }
+        i = _rkc_skip(src + end, src + len) - src;
+        if (i >= len) { return _rkc_xml_error(x, RKC_ERR_END, len); }
+        if (load8(src + i) != 61) { return _rkc_xml_error(x, RKC_ERR_XML, i); }
+        i = _rkc_skip(src + i + 1, src + len) - src;
+        if (i >= len) { return _rkc_xml_error(x, RKC_ERR_END, len); }
+        var quote = load8(src + i);
+        if ((quote != 34) && (quote != 39)) { return _rkc_xml_error(x, RKC_ERR_XML, i); }
+        i = i + 1;
+        store64(t + RKC_A_VALUE, src + i);
+        store64(t + RKC_A_COOKED, 0);
+        var from = i;
+        loop {
+            if (i >= len) { return _rkc_xml_error(x, RKC_ERR_END, len); }
+            var v = load8(src + i);
+            if (v == quote) { break; }
+            if (v == 60) { return _rkc_xml_error(x, RKC_ERR_XML, i); }
+            if (v == 38) {
+                var e, ch = _rkc_entity(src, len, i);
+                if (e == 0) { return _rkc_xml_error(x, RKC_ERR_ENTITY, i); }
+                store64(t + RKC_A_COOKED, 1);
+                cooked = 1;
+                i = e;
+            } else {
+                i = i + 1;
+            }
+        }
+        store64(t + RKC_A_VALUE_N, i - from);
+        i = i + 1;
+        n = n + 1;
+        store64(x + RKC_X_ATTR_N, n);
+    }
+    store64(x + RKC_X_POS, i);
+    if (cooked == 1) { if (_rkc_xml_cook(x) != RKC_OK) { return _rkc_xml_error(x, RKC_ERR_MEMORY, at0); } }
+    var d = load64(x + RKC_X_DEPTH);
+    store64(load64(x + RKC_X_OPEN) + d * 16, name);
+    store64(load64(x + RKC_X_OPEN) + d * 16 + 8, name_n);
+    store64(x + RKC_X_DEPTH, d + 1);
+    store64(x + RKC_X_ROOT, 1);
+    return _rkc_xml_names(x, name, name_n, at0);
+}
+
+# The last element that was opened ends.
+fn _rkc_xml_pop(x): i64 {
+    var d = load64(x + RKC_X_DEPTH);
+    var n = load64(x + RKC_X_SPACE_N);
+    while (n > 0) {
+        if (load64(load64(x + RKC_X_SPACES) + (n - 1) * RKC_S_SIZE + RKC_S_DEPTH) < d) { break; }
+        n = n - 1;
+    }
+    store64(x + RKC_X_SPACE_N, n);
+    store64(x + RKC_X_DEPTH, d - 1);
+    return RKC_V_CLOSE;
+}
+
+# The next start or end of an element (RkcEvent). Comments, instructions, a DOCTYPE and text are behind it then.
+fn _rkc_xml_next(x): i64 {
+    var src = load64(x + RKC_X_SRC);
+    var len = load64(x + RKC_X_LEN);
+    if (load64(x + RKC_X_EMPTY) == 1) {
+        store64(x + RKC_X_EMPTY, 0);
+        store64(x + RKC_X_TEXT, 0);
+        return _rkc_xml_pop(x);
+    }
+    store64(x + RKC_X_TEXT, 0);
+    var i = load64(x + RKC_X_POS);
+    loop {
+        i = _rkc_xml_text(x, src, len, i);
+        if (i < 0) { return RKC_V_ERROR; }
+        if (i >= len) {
+            store64(x + RKC_X_POS, len);
+            if (load64(x + RKC_X_ROOT) == 0) { return _rkc_xml_error(x, RKC_ERR_NOT_SVG, len); }
+            if (load64(x + RKC_X_DEPTH) > 0) { return _rkc_xml_error(x, RKC_ERR_END, len); }
+            return RKC_V_END;
+        }
+        if (i + 1 >= len) { return _rkc_xml_error(x, RKC_ERR_END, len); }
+        var c = load8(src + i + 1);
+        var at0 = i;
+        store64(x + RKC_X_TAG, i);
+        if (c == 47) {
+            var d = load64(x + RKC_X_DEPTH);
+            if (d == 0) { return _rkc_xml_error(x, RKC_ERR_TAG, i); }
+            var open = load64(x + RKC_X_OPEN) + (d - 1) * 16;
+            i = i + 2;
+            var end = _rkc_name(src, len, i);
+            if (end - i != load64(open + 8)) {
+                if (end >= len) { return _rkc_xml_error(x, RKC_ERR_END, len); }
+                return _rkc_xml_error(x, RKC_ERR_TAG, at0);
+            }
+            if (memeq(src + i, load64(open), end - i) == 0) { return _rkc_xml_error(x, RKC_ERR_TAG, at0); }
+            i = _rkc_skip(src + end, src + len) - src;
+            if (i >= len) { return _rkc_xml_error(x, RKC_ERR_END, len); }
+            if (load8(src + i) != 62) { return _rkc_xml_error(x, RKC_ERR_XML, i); }
+            store64(x + RKC_X_POS, i + 1);
+            return _rkc_xml_pop(x);
+        }
+        if (c == 63) {
+            i = _rkc_xml_instruction(src, len, i + 2);
+            if (i == 0) { return _rkc_xml_error(x, RKC_ERR_XML, at0); }
+            continue;
+        }
+        if (c == 33) {
+            if (i + 4 <= len) {
+                if (memeq(src + i, "<!--", 4) == 1) {
+                    i = _rkc_xml_comment(src, len, i + 4);
+                    if (i == 0) { return _rkc_xml_error(x, RKC_ERR_XML, at0); }
+                    continue;
+                }
+            }
+            if (i + 9 <= len) {
+                if ((memeq(src + i, "<![CDATA[", 9) == 1) && (load64(x + RKC_X_DEPTH) > 0)) {
+                    i = _rkc_past(src, len, i + 9, "]]>", 3);
+                    if (i == 0) { return _rkc_xml_error(x, RKC_ERR_END, len); }
+                    if (i > at0 + 12) { store64(x + RKC_X_TEXT, 1); }
+                    continue;
+                }
+                if ((memeq(src + i, "<!DOCTYPE", 9) == 1) && (load64(x + RKC_X_ROOT) == 0)) {
+                    i = _rkc_past_doctype(src, len, i + 9);
+                    if (i == 0) { return _rkc_xml_error(x, RKC_ERR_END, len); }
+                    continue;
+                }
+            }
+            return _rkc_xml_error(x, RKC_ERR_XML, at0);
+        }
+        if ((load64(x + RKC_X_ROOT) == 1) && (load64(x + RKC_X_DEPTH) == 0)) {
+            return _rkc_xml_error(x, RKC_ERR_XML, at0);
+        }
+        return _rkc_xml_open(x, src, len, i);
+    }
+    return RKC_V_ERROR;
+}
+
+# Before the first tag: what the bytes are at all.
+fn _rkc_xml_first(x): i64 {
+    var src = load64(x + RKC_X_SRC);
+    var len = load64(x + RKC_X_LEN);
+    if (len >= 2) {
+        var w = load8(src) | (load8(src + 1) << 8);
+        if ((w == 0xFEFF) || (w == 0xFFFE)) { _rkc_xml_error(x, RKC_ERR_ENCODING, 0); return 0; }
+    }
+    var i = 0;
+    if (len >= 3) { if (memeq(src, "\xEF\xBB\xBF", 3) == 1) { i = 3; } }
+    if (i + 6 <= len) {
+        if ((memeq(src + i, "<?xml", 5) == 1) && (_rkc_blank(load8(src + i + 5)) == 1)) {
+            i = _rkc_xml_declaration(x, src, len, i);
+            if (i == 0) { return 0; }
+        }
+    }
+    var bad = _rkc_utf8_bad(src, len);
+    if (bad >= 0) {
+        var code = RKC_ERR_ENCODING;
+        if (load8(src + bad) < 32) { code = RKC_ERR_XML; }
+        _rkc_xml_error(x, code, bad);
+        return 0;
+    }
+    store64(x + RKC_X_POS, i);
+    return 1;
+}

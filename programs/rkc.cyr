@@ -1,0 +1,146 @@
+# rkc.cyr — an SVG file into a picture, for the scripts and for eyes. ⚠ This tool opens files; the library never does.
+#
+#   rkc FILE.svg                                       its own size, and what was passed over
+#   rkc FILE.svg W H OUT.ppm [GROUND [INK]]            drawn at W x H on the ground RRGGBB, white without one
+#   rkc FILE.svg W H OUT.pam - [INK]                   drawn on nothing: with an alpha
+include "lib/args.cyr"
+include "lib/freelist.cyr"
+include "src/lib.cyr"
+
+fn k_hex(s, other): i64 {
+    if (strlen(s) != 6) { return other; }
+    var v = 0;
+    for (var i = 0; i < 6; i += 1) { v = v * 16 + _rkc_hex(load8(s + i)); }
+    return v;
+}
+
+fn k_int(s): i64 {
+    var v = 0;
+    while (_rkc_digit(load8(s)) == 1) { v = v * 10 + load8(s) - 48; s = s + 1; }
+    return v;
+}
+
+fn k_say(s): i64 { return sys_write(1, s, strlen(s)); }
+
+fn k_num(n): i64 {
+    var b: u8[24];
+    b[23] = 0;
+    var i = 23;
+    do { i = i - 1; b[i] = 48 + n % 10; n = n / 10; } while (n > 0);
+    return k_say(&b + i);
+}
+
+fn k_write(out, head, px, n): i64 {
+    var f = file_open(out, 577, 420);
+    if (f < 0) { k_say("cannot write\n"); return 1; }
+    file_write(f, head, strlen(head));
+    var at = 0;
+    while (at < n) {
+        var k = file_write(f, px + at, n - at);
+        if (k <= 0) { break; }
+        at = at + k;
+    }
+    file_close(f);
+    return at != n;
+}
+
+fn k_add(b, s): i64 { memcpy(b + strlen(b), s, strlen(s) + 1); return 0; }
+fn k_add_num(b, n): i64 {
+    var t: u8[24];
+    t[23] = 0;
+    var i = 23;
+    do { i = i - 1; t[i] = 48 + n % 10; n = n / 10; } while (n > 0);
+    return k_add(b, &t + i);
+}
+
+fn main() {
+    alloc_init();
+    fl_init();
+    args_init();
+    if (argc() < 2) { k_say("rkc FILE.svg [W H OUT.ppm [GROUND|- [INK]]]\n"); return 2; }
+    var size = RKC_MAX_BYTES + 1;
+    var src = alloc(size);
+    var f = file_open(argv(1), 0, 0);
+    if (f < 0) { k_say("cannot read\n"); return 2; }
+    var len = 0;
+    loop {
+        var n = file_read(f, src + len, size - len);
+        if (n <= 0) { break; }
+        len = len + n;
+    }
+    file_close(f);
+    var err: i64[2];
+    var doc = rkc_read(fl_allocator(), src, len, &err);
+    if (doc == 0) {
+        k_say("refused: line ");
+        k_num(rkc_err_line(&err));
+        k_say(": ");
+        k_say(rkc_err_name(rkc_err_code(&err)));
+        k_say("\n");
+        return 1;
+    }
+    if (argc() < 5) {
+        k_say("size ");
+        k_num(rkc_width(doc));
+        k_say(" ");
+        k_num(rkc_height(doc));
+        k_say(" said ");
+        k_num(rkc_said(doc));
+        k_say("\n");
+    }
+    for (var i = 0; i < rkc_passed_count(doc); i += 1) {
+        k_say("passed ");
+        k_say(rkc_passed_name(doc, i));
+        k_say(" ");
+        k_num(rkc_passed_times(doc, i));
+        k_say("\n");
+    }
+    if (argc() < 5) { rkc_free(doc); return 0; }
+    var w = k_int(argv(2));
+    var h = k_int(argv(3));
+    var clear = 0;
+    var ground = 0xFFFFFF;
+    var ink = 0;
+    if (argc() > 5) { if (load8(argv(5)) == 45) { clear = 1; } else { ground = k_hex(argv(5), ground); } }
+    if (argc() > 6) { ink = k_hex(argv(6), 0); }
+    var s = sd_surface_new(w, h);
+    if (s == 0) { k_say("no such size\n"); return 2; }
+    var e = 0;
+    if (clear == 1) {
+        e = rkc_draw_premul(doc, s, 0, 0, w, h, ink);
+    } else {
+        sd_clear(s, ground);
+        e = rkc_draw(doc, s, 0, 0, w, h, ink);
+    }
+    rkc_free(doc);
+    if (e != RKC_OK) { k_say("not drawn: "); k_say(rkc_err_name(e)); k_say("\n"); return 1; }
+    # Into the order of the file: red first, and straight alpha in a PAM
+    var px = sd_surface_pixels(s);
+    var step = 3 + clear;
+    for (var i = 0; i < w * h; i += 1) {
+        var b = load8(px + i * 4);
+        var gr = load8(px + i * 4 + 1);
+        var r = load8(px + i * 4 + 2);
+        var a = load8(px + i * 4 + 3);
+        if ((clear == 1) && (a > 0)) {
+            r = (r * 255 + a / 2) / a;
+            gr = (gr * 255 + a / 2) / a;
+            b = (b * 255 + a / 2) / a;
+        }
+        store8(px + i * step, r);
+        store8(px + i * step + 1, gr);
+        store8(px + i * step + 2, b);
+        if (clear == 1) { store8(px + i * step + 3, a); }
+    }
+    var head: u8[128];
+    head[0] = 0;
+    if (clear == 1) { k_add(&head, "P7\nWIDTH "); } else { k_add(&head, "P6\n"); }
+    k_add_num(&head, w);
+    if (clear == 1) { k_add(&head, "\nHEIGHT "); } else { k_add(&head, " "); }
+    k_add_num(&head, h);
+    if (clear == 1) { k_add(&head, "\nDEPTH 4\nMAXVAL 255\nTUPLTYPE "
+          + "RGB_ALPHA\nENDHDR\n"); } else { k_add(&head, "\n255\n"); }
+    return k_write(argv(4), &head, px, w * h * step);
+}
+var r = main();
+sys_exit_group(r);

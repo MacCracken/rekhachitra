@@ -1,0 +1,1325 @@
+# draw.cyr — a document at a size, onto a surface of sadish's or as coverage alone.
+#
+# Each shape becomes coverage in a canvas as large as what is seen of it, and that is laid on with its colour. sadish
+# has two engines for it, and ADR 003 has the numbers for both:
+#   - SD_AA_AREA, which is exact, and fast, for an outline that nowhere crosses or touches itself. ⚠ In others, parts
+#     that are in one pixel cancel each other when they go around in opposite ways, and count twice when they lie over
+#     each other.
+#   - its default, which gets those right, but cuts each row into four lines: the edge of a bar that lies along a row
+#     jumps by a quarter of a pixel. So its canvas is made higher, and lower again.
+# Everything goes through the first. Where an outline may cross itself (simple.cyr) the second looks at it too, and
+# where the two are further apart than those four lines can explain, it is right: _rkc_g_compare.
+
+enum RkcTarget { RKC_ONTO_SOLID = 0; RKC_ONTO_PREMUL = 1; RKC_ONTO_COVERAGE = 2; }
+
+# Where shapes are painted: the surface of the program, or the layer of a group
+enum RkcLayer {
+    RKC_Y_KIND = 0;            # RkcTarget
+    RKC_Y_TO = 8;              # SdSurface, or the first byte of coverage
+    RKC_Y_STRIDE = 16;         # of coverage
+    RKC_Y_DX = 24;             # where the corner of the drawing is in it
+    RKC_Y_DY = 32;
+    RKC_Y_X0 = 40;             # what of the drawing is in it
+    RKC_Y_Y0 = 48;
+    RKC_Y_X1 = 56;
+    RKC_Y_Y1 = 64;
+    RKC_Y_OPACITY = 72;        # of the group, 0..255
+    RKC_Y_NOW = 80;            # the draw's memory before this layer
+    RKC_Y_POS = 88;
+    RKC_Y_SIZE = 96;
+}
+
+enum RkcDraw {
+    RKC_G_DOC = 0;
+    RKC_G_ROOT = 8;            # six f64: from the units of the outermost <svg> to pixels
+    RKC_G_W = 56;              # f64
+    RKC_G_H = 64;
+    RKC_G_INK = 72;
+    RKC_G_ERR = 80;
+    RKC_G_WORK = 88;           # what is left of it
+    RKC_G_LAYER = 96;          # the one that is painted on
+    RKC_G_LAYERS = 104;        # RKC_MAX_GROUPS + 1 of them
+    RKC_G_MEM = 1736;          # RkcWork
+    RKC_G_PIECES = 1784;       # the pieces of a stroke: the first of each band
+    RKC_G_BANDS = 1792;
+    RKC_G_BAND = 1800;         # rows of one
+    RKC_G_SMALL = 1808;        # 1: a small drawing, in which every stroke is looked at twice
+    RKC_G_PEN = 1816;          # RkcPen
+    RKC_G_BOX = 1968;          # the canvas of the shape: x0 y0 x1 y1 in the drawing
+    RKC_G_CLIP_AT = 2000;      # the RkcClip that was asked for last, whether there was a box, and that box
+    RKC_G_CLIP_ANY = 2008;
+    RKC_G_CLIP_BOX = 2016;
+    RKC_G_Z = 2048;            # RkcStroke
+    RKC_G_SIZE = 4808;
+}
+#assert RKC_G_LAYERS + (RKC_MAX_GROUPS + 1) * RKC_Y_SIZE == RKC_G_MEM;
+#assert RKC_G_MEM + RKC_W_SIZE == RKC_G_PIECES;
+#assert RKC_G_PEN + RKC_N_SIZE == RKC_G_BOX;
+#assert RKC_Z_POINTS + 130 * 16 == RKC_Z_SIZE;
+#assert RKC_G_Z + RKC_Z_SIZE == RKC_G_SIZE;
+
+const _RKC_CANVAS = 4194304;             # pixels filled at once. A larger shape goes in strips.
+const _RKC_SMALL = 16384;                # pixels of a drawing up to which every stroke is looked at twice: 128 x 128
+# pixels of a canvas above which the one for the second look is as high. Up to a 16th it is four times as high, else
+# twice.
+const _RKC_HIGH = 1048576;
+const _RKC_FEW = 24;                     # points in one place of a larger drawing that is looked at twice as well
+const _RKC_GAP = 32;                     # columns without anything, between which a stroke is in two places
+const _RKC_TONE = 0.1;                   # pixels below which a pattern of dashes is a tone
+# rows of a stroke that are filled at once in an icon, and four times as many else
+const _RKC_BAND = 8;
+
+var _rkc_wide = 0;             # the widest canvas that sadish has seen from here
+
+# sadish's line of counters grows with the widest canvas and never goes back. Asked for in powers of two, all that it
+# leaves behind is less than what it has.
+fn _rkc_widen(w): i64 {
+    if (w <= _rkc_wide) { return 1; }
+    var n = 64;
+    while (n < w) { n = n * 2; }
+    for (var mode = 0; mode < 2; mode += 1) {
+        var cv = sd_canvas_new(n, 1);
+        var p = sd_path_new_cap(4, 4);
+        if ((cv == 0) || (p == 0)) { return 0; }
+        sd_path_moveto(p, 0, 0);
+        sd_path_lineto(p, SD_ONE, 0);
+        sd_path_lineto(p, 0, SD_ONE);
+        sd_path_close(p);
+        if (mode == 1) { sd_canvas_set_aa(cv, SD_AA_AREA); }
+        if (sd_canvas_fill_path(cv, p, SD_FILL_NONZERO) != SADISH_OK) { return 0; }
+    }
+    _rkc_wide = n;
+    return 1;
+}
+
+fn _rkc_g_fail(g, e): i64 {
+    if (load64(g + RKC_G_ERR) == RKC_OK) { store64(g + RKC_G_ERR, e); }
+    return 0;
+}
+
+# Work of about `n` times 10 ns. 0 when it is too much. What the callers ask for was measured once (docs/benchmarks.md)
+# and need not be right to more than a factor of two: it is there so that no file draws for hours.
+fn _rkc_g_spend(g, n): i64 {
+    n = load64(g + RKC_G_WORK) - n;
+    store64(g + RKC_G_WORK, n);
+    if (n < 0) { return _rkc_g_fail(g, RKC_ERR_WORK); }
+    return 1;
+}
+
+# What it costs sadish to put `n` lines in order
+fn _rkc_in_order(n): i64 {
+    var each = 2;
+    while ((1 << each) < n) { each = each + 1; }
+    return n * each * 2;
+}
+
+# ---- coverage ----
+
+# A part of an outline on its way into a canvas that has some of its rows
+enum RkcStrip {
+    RKC_CUT_OUT = 0;             # SdPath, or 0 while it is only counted
+    RKC_CUT_N = 8;               # points so far
+    RKC_CUT_TALL = 16;
+    RKC_CUT_X = 24;              # the last point, and whether it waits: when it lies along a row, the next one may take
+    RKC_CUT_Y = 32;              # its place
+    RKC_CUT_WAITS = 40;
+    RKC_CUT_MOST = 48;           # the height of the rows, 16.16
+    RKC_CUT_ROWS = 56;           # the rows of that canvas which its lines go through, all together, 16.16
+    RKC_CUT_SIZE = 64;
+}
+
+fn _rkc_strip_put(s, x, y, first): i64 {
+    if (y < 0) { y = 0; }
+    if (y > load64(s + RKC_CUT_MOST)) { y = load64(s + RKC_CUT_MOST); }
+    var out = load64(s + RKC_CUT_OUT);
+    var tall = load64(s + RKC_CUT_TALL);
+    var last = load64(s + RKC_CUT_Y);
+    if ((out != 0) && (first == 0)) {
+        var far = y - last;
+        if (far < 0) { far = 0 - far; }
+        store64(s + RKC_CUT_ROWS, load64(s + RKC_CUT_ROWS) + far * tall);
+    }
+    if ((load64(s + RKC_CUT_WAITS) == 1) && (y != last)) {
+        store64(s + RKC_CUT_N, load64(s + RKC_CUT_N) + 1);
+        if (out != 0) { sd_path_lineto(out, load64(s + RKC_CUT_X), last * tall); }
+    }
+    var waits = (first == 0) && (y == last);
+    if (waits == 0) {
+        store64(s + RKC_CUT_N, load64(s + RKC_CUT_N) + 1);
+        if ((out != 0) && (first == 1)) { sd_path_moveto(out, x, y * tall); }
+        if ((out != 0) && (first == 0)) { sd_path_lineto(out, x, y * tall); }
+    }
+    store64(s + RKC_CUT_X, x);
+    store64(s + RKC_CUT_Y, y);
+    store64(s + RKC_CUT_WAITS, waits);
+    return 0;
+}
+
+# A line, cut where it goes into those rows and out of them
+fn _rkc_strip_line(s, ax, ay, bx, by): i64 {
+    var side = 0;
+    if (by < ay) { side = load64(s + RKC_CUT_MOST); }
+    for (var i = 0; i < 2; i += 1) {
+        if ((ay < side) != (by < side)) { _rkc_strip_put(s, ax + (bx - ax) * (side - ay) / (by - ay), side, 0); }
+        side = load64(s + RKC_CUT_MOST) - side;
+    }
+    return _rkc_strip_put(s, bx, by, 0);
+}
+
+# The rows from `top` on of an outline that is on a canvas already, as far as `rows` of them, for a canvas that is
+# `tall` times as high. What lies above or below is along the rim of that, and as little of it as there can be. `s` is
+# an RkcStrip. 0: no memory.
+fn _rkc_strip(s, path, top, rows, tall): i64 {
+    var verbs = sd_path_verb_count(path);
+    memset(s, 0, RKC_CUT_SIZE);
+    store64(s + RKC_CUT_TALL, tall);
+    store64(s + RKC_CUT_MOST, rows * SD_ONE);
+    # Once to count, and once more to write
+    for (var pass = 0; pass < 2; pass += 1) {
+        if (pass == 1) {
+            var n = load64(s + RKC_CUT_N);
+            store64(s + RKC_CUT_OUT, sd_path_new_cap(n + 1, n + 1));
+            if (load64(s + RKC_CUT_OUT) == 0) { return 0; }
+        }
+        var at = 0;
+        var fx = 0;            # where the part began, and the last point
+        var fy = 0;
+        var x = 0;
+        var y = 0;
+        for (var i = 0; i <= verbs; i += 1) {
+            var verb = SD_VERB_MOVETO;
+            if (i < verbs) { verb = sd_path_verb_at(path, i); }
+            if (verb != SD_VERB_LINETO) {
+                # A part ends where it began, with or without a word for it.
+                if ((x != fx) || (y != fy)) { _rkc_strip_line(s, x, y, fx, fy); }
+                x = fx;
+                y = fy;
+                if ((verb == SD_VERB_CLOSE) || (i == verbs)) { continue; }
+            }
+            var px = sd_path_point_x(path, at);
+            var py = sd_path_point_y(path, at) - top * SD_ONE;
+            at = at + 1;
+            if (verb == SD_VERB_MOVETO) {
+                _rkc_strip_put(s, px, py, 1);
+                fx = px;
+                fy = py;
+            } else {
+                _rkc_strip_line(s, x, y, px, py);
+            }
+            x = px;
+            y = py;
+        }
+        # Nothing waits at the end: what would, lies along a row.
+        store64(s + RKC_CUT_WAITS, 0);
+    }
+    return load64(s + RKC_CUT_OUT);
+}
+
+# What SD_AA_AREA has made of `path` in `cv` once more by sadish's default, which takes the place of it in each pixel
+# where they are further apart than one edge along a row accounts for: an eighth of a pixel, and as many times less as
+# the default's canvas is higher. `pieces` is 1 when all parts go around the same way, as those of a stroke do. Then the
+# first one has too much where it is wrong, and where the default has more, twice as much is the two edges of a thin
+# line. An RkcErr.
+#
+# ⚠ Of what a draw has left, a quarter is for this at most, for one shape. With tens of thousands of lines through every
+# row, which nobody can tell apart, it stays as the first engine made it from there on.
+fn _rkc_g_compare(g, cv, path, rule, pieces): i64 {
+    var w = sd_canvas_width(cv);
+    var h = sd_canvas_height(cv);
+    var tall = 4;
+    if (w * h * 16 > _RKC_HIGH) { tall = 2; }
+    if (w * h > _RKC_HIGH) { tall = 1; }
+    var far = 32 / tall + 2;
+    # The default asks every line in each row that there is. In strips there are fewer, but each strip has to look at
+    # the whole outline.
+    var points = sd_path_point_count(path);
+    var rows = h;
+    if (points * h > 2048) {
+        rows = 32;
+        if (h <= 256) { rows = 16; }
+        if (h <= 64) { rows = 8; }
+    }
+    var s: i64[8];             # RKC_CUT_SIZE
+    var now = load64(g + RKC_G_MEM + RKC_W_NOW);
+    var pos = load64(g + RKC_G_MEM + RKC_W_POS);
+    var least = load64(g + RKC_G_WORK) / 4 * 3;
+    var top = 0;
+    while (top < h) {
+        if (top + rows > h) { rows = h - top; }
+        var cost = points * 3 + w * rows * (1 + tall * 2);
+        if (load64(g + RKC_G_WORK) - cost < least) { return RKC_OK; }
+        _rkc_g_spend(g, cost);
+        var part = _rkc_strip(&s, path, top, rows, tall);
+        if (part == 0) { return RKC_ERR_MEMORY; }
+        # Four times in each of its rows it asks all lines, and puts those that it meets in order.
+        var asked = rows * tall * 4;
+        var met = load64(&s + RKC_CUT_ROWS) * 4 / SD_ONE;
+        var each = 3;
+        while ((asked << (each / 2)) < met) { each = each + 2; }
+        cost = sd_path_point_count(part) * asked / 3 + met * each * 2;
+        if (load64(g + RKC_G_WORK) - cost < least) { return RKC_OK; }
+        _rkc_g_spend(g, cost);
+        var high = sd_canvas_new(w, rows * tall);
+        if (high == 0) { return RKC_ERR_MEMORY; }
+        if (sd_canvas_fill_path(high, part, rule) == SADISH_ERR_OOM) { return RKC_ERR_MEMORY; }
+        for (var y = 0; y < rows; y += 1) {
+            var from = sd_canvas_coverage(high) + y * tall * w;
+            var to = sd_canvas_coverage(cv) + (top + y) * w;
+            for (var x = 0; x < w; x += 1) {
+                var v = 0;
+                for (var k = 0; k < tall; k += 1) { v = v + load8(from + k * w + x); }
+                # Full is what lacks no more than a level in each row: the default loses one where lines go through a
+                # full pixel.
+                if (v >= 254 * tall) { v = 255; } else { v = (v + tall / 2) / tall; }
+                var off = v - load8(to + x);
+                if ((off > (far << pieces)) || (off < 0 - far)) { store8(to + x, v); }
+            }
+        }
+        _rkc_work_back(g + RKC_G_MEM, now, pos);
+        top = top + rows;
+    }
+    return RKC_OK;
+}
+
+# How many pixels `cv` covers
+fn _rkc_covered(cv): f64 {
+    var sum = 0;
+    var c = sd_canvas_coverage(cv);
+    var n = sd_canvas_width(cv) * sd_canvas_height(cv);
+    for (var i = 0; i < n; i += 1) { sum = sum + load8(c + i); }
+    return f64_from(sum) / 255.0;
+}
+
+# ---- laying on ----
+
+# Coverage `c` and the colour, with its alpha 0..255, onto the layer. (x, y) is the canvas's corner in the drawing.
+fn _rkc_lay(g, cv, paint, alpha, x, y): i64 {
+    var l = load64(g + RKC_G_LAYER);
+    var kind = load64(l + RKC_Y_KIND);
+    var w = sd_canvas_width(cv);
+    var h = sd_canvas_height(cv);
+    var c = sd_canvas_coverage(cv);
+    if (paint == RKC_INK) {
+        paint = load64(g + RKC_G_INK);
+        alpha = (alpha * sd_alpha_of(paint) + 127) / 255;
+    }
+    var n = w * h;
+    x = x + load64(l + RKC_Y_DX);
+    y = y + load64(l + RKC_Y_DY);
+    if (kind == RKC_ONTO_PREMUL) {
+        sd_canvas_blit_premul_at(cv, load64(l + RKC_Y_TO), paint, alpha, x, y);
+        return 0;
+    }
+    if (kind == RKC_ONTO_SOLID) {
+        if (alpha < 255) {
+            for (var i = 0; i < n; i += 1) {
+                var v = load8(c + i);
+                if (v != 0) { store8(c + i, (v * alpha + 127) / 255); }
+            }
+        }
+        sd_canvas_blit_at(cv, load64(l + RKC_Y_TO), paint, x, y);
+        return 0;
+    }
+    var stride = load64(l + RKC_Y_STRIDE);
+    for (var j = 0; j < h; j += 1) {
+        var to = load64(l + RKC_Y_TO) + (y + j) * stride + x;
+        var from = c + j * w;
+        for (var i = 0; i < w; i += 1) {
+            var v = load8(from + i);
+            if (v == 0) { continue; }
+            v = (v * alpha + 127) / 255;
+            store8(to + i, v + (load8(to + i) * (255 - v) + 127) / 255);
+        }
+    }
+    return 0;
+}
+
+# The layer of a group onto the one below it, with the group's opacity
+fn _rkc_lay_group(from, to): i64 {
+    var a = load64(from + RKC_Y_OPACITY);
+    var x0 = load64(from + RKC_Y_X0);
+    var w = load64(from + RKC_Y_X1) - x0;
+    var kind = load64(to + RKC_Y_KIND);
+    for (var y = load64(from + RKC_Y_Y0); y < load64(from + RKC_Y_Y1); y += 1) {
+        var ty = y + load64(to + RKC_Y_DY);
+        var tx = x0 + load64(to + RKC_Y_DX);
+        var fy = y + load64(from + RKC_Y_DY);
+        if (kind == RKC_ONTO_COVERAGE) {
+            var q = load64(to + RKC_Y_TO) + ty * load64(to + RKC_Y_STRIDE) + tx;
+            var p = load64(from + RKC_Y_TO) + fy * load64(from + RKC_Y_STRIDE);
+            for (var i = 0; i < w; i += 1) {
+                var v = load8(p + i);
+                if (v == 0) { continue; }
+                v = (v * a + 127) / 255;
+                store8(q + i, v + (load8(q + i) * (255 - v) + 127) / 255);
+            }
+            continue;
+        }
+        var ts = load64(to + RKC_Y_TO);
+        var fs = load64(from + RKC_Y_TO);
+        var q = sd_surface_pixels(ts) + ty * sd_surface_stride(ts) + tx * 4;
+        var p = sd_surface_pixels(fs) + fy * sd_surface_stride(fs);
+        for (var i = 0; i < w; i += 1) {
+            var v = load8(p + 3);
+            if (v != 0) {
+                var left = 255 - (v * a + 127) / 255;
+                for (var k = 0; k < 4; k += 1) {
+                    var s = (load8(p + k) * a + 127) / 255 + (load8(q + k) * left + 127) / 255;
+                    if (s > 255) { s = 255; }
+                    store8(q + k, s);
+                }
+                if (kind == RKC_ONTO_SOLID) { store8(q + 3, 255); }
+            }
+            p = p + 4;
+            q = q + 4;
+        }
+    }
+    return 0;
+}
+
+# ---- what is seen of a shape ----
+
+# The box `b` in pixels of the drawing, wider by `more`, as far as the layer has it: whole pixels into RKC_G_BOX.
+# 0 when nothing of it is there.
+fn _rkc_g_see(g, b: *f64, more: f64): i64 {
+    var l = load64(g + RKC_G_LAYER);
+    var to = g + RKC_G_BOX;
+    for (var i = 0; i < 4; i += 1) {
+        var v: f64 = _rkc_tame(b[i]);
+        if (i < 2) { v = f64_floor(v - more); } else { v = f64_floor(v + more) + 1.0; }
+        var n = f64_to(v);
+        var least = load64(l + RKC_Y_X0 + (i & 1) * 8);
+        var most = load64(l + RKC_Y_X1 + (i & 1) * 8);
+        if (n < least) { n = least; }
+        if (n > most) { n = most; }
+        store64(to + i * 8, n);
+    }
+    return (load64(to) < load64(to + 16)) && (load64(to + 8) < load64(to + 24));
+}
+
+# The box that the inner <svg>s around a shape leave of it, and the whole drawing's own when that is turned: x0 y0 x1 y1
+# in pixels of the drawing, into RKC_G_CLIP_BOX. 0 when there is none to keep to. Many shapes after each other have the
+# same.
+fn _rkc_g_clip(g, o): i64 {
+    var at = load64(o + RKC_O_CLIP);
+    if (at == load64(g + RKC_G_CLIP_AT)) { return load64(g + RKC_G_CLIP_ANY); }
+    store64(g + RKC_G_CLIP_AT, at);
+    var to: *f64 = _rkc_floats(g + RKC_G_CLIP_BOX);
+    var d = load64(g + RKC_G_DOC);
+    var any = 0;
+    var b: f64[4];
+    var m: f64[6];
+    if (load64(d + RKC_D_TURNED) == 1) {
+        _rkc_g_turn(g, &m);
+        b[0] = 0.0;
+        b[1] = 0.0;
+        b[2] = load64(g + RKC_G_W);
+        b[3] = load64(g + RKC_G_H);
+        if (_rkc_m_straight(&m) == 1) {
+            _rkc_m_box(&m, &b, to);
+            any = 1;
+        }
+    }
+    while (at >= 0) {
+        _rkc_g_spend(g, 10);
+        var c = load64(d + RKC_D_CLIPS + RKC_L_AT) + at;
+        _rkc_m_copy(&m, g + RKC_G_ROOT);
+        _rkc_m_mul(&m, c + RKC_I_MATRIX);
+        if (_rkc_m_straight(&m) == 1) {
+            _rkc_m_box(&m, c, &b);
+            for (var i = 0; i < 2; i += 1) {
+                if ((any == 0) || (b[i] > to[i])) { to[i] = b[i]; }
+                if ((any == 0) || (b[i + 2] < to[i + 2])) { to[i + 2] = b[i + 2]; }
+            }
+            any = 1;
+        }
+        at = load64(c + RKC_I_UP);
+    }
+    store64(g + RKC_G_CLIP_ANY, any);
+    return any;
+}
+
+# The rim for the pen, around a canvas at (x, y) of w x h pixels. `box` is that of the shape in pixels of the drawing
+# and `clip` what it is cut off at, if `cut`. 0 when nothing is left.
+fn _rkc_g_rim(g, x, y, w, h, box: *f64, cut): i64 {
+    var clip: *f64 = _rkc_floats(g + RKC_G_CLIP_BOX);
+    var n = g + RKC_G_PEN;
+    var r: *f64 = _rkc_floats(n + RKC_N_LO_X);
+    r[0] = -1.0;
+    r[1] = -1.0;
+    r[2] = f64_from(w + 1);
+    r[3] = f64_from(h + 1);
+    var off: f64[2];
+    off[0] = f64_from(x);
+    off[1] = f64_from(y);
+    if (cut == 1) {
+        for (var i = 0; i < 2; i += 1) {
+            var lo: f64 = clip[i] - off[i];
+            var hi: f64 = clip[i + 2] - off[i];
+            if (lo > r[i]) { r[i] = lo; }
+            if (hi < r[i + 2]) { r[i + 2] = hi; }
+            if (r[i] >= r[i + 2]) { return 0; }
+        }
+    } else {
+        # Without one the rim matters only when sadish could not count to where the shape goes.
+        for (var i = 0; i < 2; i += 1) {
+            if ((box[i] - off[i] < -200.0) || (box[i + 2] - off[i] > r[i + 2] + 200.0)) { cut = 1; }
+        }
+    }
+    store64(n + RKC_N_CUT, cut);
+    return 1;
+}
+
+# ---- fills ----
+
+fn _rkc_g_fill(g, o, k, m: *f64, box: *f64, cut, paint, alpha): i64 {
+    var d = load64(g + RKC_G_DOC);
+    var x0 = load64(g + RKC_G_BOX);
+    var w = load64(g + RKC_G_BOX + 16) - x0;
+    var end = load64(g + RKC_G_BOX + 24);
+    var rows = _RKC_CANVAS / w;
+    var n = g + RKC_G_PEN;
+    var count = load64(o + RKC_O_VERBS);
+    var verbs = load64(d + RKC_B_VERBS + RKC_L_AT) + load64(o + RKC_O_VERB);
+    var points = load64(d + RKC_B_POINTS + RKC_L_AT) + load64(o + RKC_O_POINT) * 16;
+    var rule = load64(k + RKC_LK_FILL_RULE);
+    var now = load64(g + RKC_G_MEM + RKC_W_NOW);
+    var pos = load64(g + RKC_G_MEM + RKC_W_POS);
+    var t: f64[6];
+    store64(n + RKC_N_CRISP, load64(k + RKC_LK_CRISP));
+    store64(n + RKC_N_SHORT, _RKC_NEAR);
+    var y = load64(g + RKC_G_BOX + 8);
+    while (y < end) {
+        var h = end - y;
+        if (h > rows) { h = rows; }
+        if (_rkc_g_spend(g, w * h * 2 + 100) == 0) { return 0; }
+        if (_rkc_g_rim(g, x0, y, w, h, box, cut) == 1) {
+            _rkc_m_copy(&t, m);
+            t[4] = t[4] - f64_from(x0);
+            t[5] = t[5] - f64_from(y);
+            var path = sd_path_new_cap(count * 2 + 8, count * 2 + 8);
+            var cv = sd_canvas_new(w, h);
+            if ((path == 0) || (cv == 0)) { return _rkc_g_fail(g, RKC_ERR_MEMORY); }
+            store64(n + RKC_N_PATH, path);
+            store64(n + RKC_N_OPEN, 0);
+            store64(n + RKC_N_WORK, load64(g + RKC_G_WORK));
+            store64(n + RKC_N_ERR, RKC_OK);
+            store64(n + RKC_N_EDGES, 0);
+            _rkc_trace(n, verbs, count, points, &t);
+            store64(g + RKC_G_WORK, load64(n + RKC_N_WORK));
+            if ((load64(n + RKC_N_ERR) == RKC_ERR_WORK) && (load64(n + RKC_N_WORK) >= 0)) {
+                # Too many lines for once. In half as many rows there are fewer. In a few rows hundreds of thousands of
+                # them are hundreds in each pixel, and those that are only a part of one are left out.
+                var short: f64 = load64(n + RKC_N_SHORT);
+                if ((h <= 32) && (short < 0.25)) {
+                    store64(n + RKC_N_SHORT, short * 4.0);
+                } else {
+                    if (h == 1) { return _rkc_g_fail(g, RKC_ERR_WORK); }
+                    rows = h / 2;
+                }
+                _rkc_work_back(g + RKC_G_MEM, now, pos);
+                continue;
+            }
+            if (load64(n + RKC_N_ERR) != RKC_OK) { return _rkc_g_fail(g, load64(n + RKC_N_ERR)); }
+            if (_rkc_g_spend(g, _rkc_in_order(load64(n + RKC_N_EDGES))) == 0) { return 0; }
+            var e = RKC_OK;
+            sd_canvas_set_aa(cv, SD_AA_AREA);
+            if (sd_canvas_fill_path(cv, path, rule) == SADISH_ERR_OOM) { e = RKC_ERR_MEMORY; }
+            # Along the sides of pixels there is nothing that the first engine could not do.
+            if ((e == RKC_OK) && (load64(o + RKC_O_SIMPLE) == 0) && (load64(k + RKC_LK_CRISP) == 0)) {
+                e = _rkc_g_compare(g, cv, path, rule, 0);
+            }
+            if (e != RKC_OK) { return _rkc_g_fail(g, e); }
+            _rkc_lay(g, cv, paint, alpha, x0, y);
+            _rkc_work_back(g + RKC_G_MEM, now, pos);
+        }
+        y = y + h;
+    }
+    return 0;
+}
+
+# One colour over all that the first layer has of the drawing
+fn _rkc_g_ground(g, paint, alpha): i64 {
+    var l = load64(g + RKC_G_LAYER);
+    var x0 = load64(l + RKC_Y_X0);
+    var w = load64(l + RKC_Y_X1) - x0;
+    var rows = _RKC_CANVAS / w;
+    var now = load64(g + RKC_G_MEM + RKC_W_NOW);
+    var pos = load64(g + RKC_G_MEM + RKC_W_POS);
+    for (var y = load64(l + RKC_Y_Y0); y < load64(l + RKC_Y_Y1); y += rows) {
+        var h = load64(l + RKC_Y_Y1) - y;
+        if (h > rows) { h = rows; }
+        if (_rkc_g_spend(g, w * h + 100) == 0) { return 0; }
+        var cv = sd_canvas_new(w, h);
+        if (cv == 0) { return _rkc_g_fail(g, RKC_ERR_MEMORY); }
+        memset(sd_canvas_coverage(cv), 255, w * h);
+        _rkc_lay(g, cv, paint, alpha, x0, y);
+        _rkc_work_back(g + RKC_G_MEM, now, pos);
+    }
+    return 0;
+}
+
+# ---- strokes ----
+
+# One piece of a stroke, in the list of a band
+enum RkcPiece {
+    RKC_PC_NEXT = 0;
+    RKC_PC_LAST = 8;           # the last band that it is in
+    RKC_PC_N = 16;
+    RKC_PC_X0 = 24;            # of it in the band that is being filled: the first column and the one behind the last,
+    RKC_PC_X1 = 32;
+    RKC_PC_Y0 = 40;            # the same for rows,
+    RKC_PC_Y1 = 48;
+    RKC_PC_AREA = 56;          # f64: pixels that it covers,
+    RKC_PC_ROWS = 64;          # and the rows that each of its lines goes through, all together
+    RKC_PC_POINTS = 72;        # its points in sadish's numbers, counted from the canvas's corner
+}
+
+# What the piece `e` has between the rows `top` and `end`, in 16.16, on a canvas that is `w` wide: see RkcPiece
+fn _rkc_piece_look(e, top, end, w): i64 {
+    var x0 = w * SD_ONE;
+    var x1 = 0;
+    var high = end;
+    var low = top;
+    var area: f64 = 0.0;
+    var rows = 0;
+    var n = load64(e + RKC_PC_N);
+    var p = e + RKC_PC_POINTS;
+    var ax = load64(p + n * 16 - 16);
+    var ay = load64(p + n * 16 - 8);
+    for (var i = 0; i < n; i += 1) {
+        var bx = load64(p + i * 16);
+        var by = load64(p + i * 16 + 8);
+        # The line from the upper of the two to the lower, as far as it is between those rows
+        var ux = ax;
+        var uy = ay;
+        var lx = bx;
+        var ly = by;
+        if (uy > ly) { ux = bx; uy = by; lx = ax; ly = ay; }
+        if ((uy < end) && (ly >= top)) {
+            var from = ux;
+            var to = lx;
+            var y0 = uy;
+            var y1 = ly;
+            if (uy < top) { from = ux + (lx - ux) * (top - uy) / (ly - uy); y0 = top; }
+            if (ly > end) { to = ux + (lx - ux) * (end - uy) / (ly - uy); y1 = end; }
+            # By strips from the line to the left
+            var part: f64 = f64_from(from + to) * f64_from(y1 - y0);
+            if (ay > by) { part = -part; }
+            area = area + part;
+            rows = rows + ((y1 - y0) >> 16) + 1;
+            if (from > to) { var t = from; from = to; to = t; }
+            if (from < x0) { x0 = from; }
+            if (to > x1) { x1 = to; }
+            if (y0 < high) { high = y0; }
+            if (y1 > low) { low = y1; }
+        }
+        ax = bx;
+        ay = by;
+    }
+    if (x0 < 0) { x0 = 0; }
+    x0 = x0 / SD_ONE;
+    x1 = x1 / SD_ONE + 1;
+    if (x1 > w) { x1 = w; }
+    if (x0 >= x1) { x0 = x1 - 1; }
+    if (area < 0.0) { area = -area; }
+    store64(e + RKC_PC_X0, x0);
+    store64(e + RKC_PC_X1, x1);
+    store64(e + RKC_PC_Y0, high / SD_ONE);
+    store64(e + RKC_PC_Y1, (low + SD_ONE - 1) / SD_ONE);
+    store64(e + RKC_PC_AREA, area / 8589934592.0);
+    store64(e + RKC_PC_ROWS, rows);
+    return 0;
+}
+
+# A point of a piece that is cut off, to `to`. Three after each other on one side of the rim are two.
+fn _rkc_piece_put(r: *f64, to, n, x: f64, y: f64): i64 {
+    if (x < r[0]) { x = r[0]; }
+    if (x > r[2]) { x = r[2]; }
+    if (y < r[1]) { y = r[1]; }
+    if (y > r[3]) { y = r[3]; }
+    var fx = _rkc_fixed(x);
+    var fy = _rkc_fixed(y);
+    if (n > 1) {
+        var p = to + n * 16;
+        var i = 8;
+        if ((x == r[0]) || (x == r[2])) {
+            if ((load64(p - 16) == fx) && (load64(p - 32) == fx)) { n = n - 1; i = 0; }
+        }
+        if ((i == 8) && ((y == r[1]) || (y == r[3]))) {
+            if ((load64(p - 8) == fy) && (load64(p - 24) == fy)) { n = n - 1; }
+        }
+    }
+    store64(to + n * 16, fx);
+    store64(to + n * 16 + 8, fy);
+    return n + 1;
+}
+
+# The callee of the trace (stroke.cyr): a piece of `count` points, into the list of the band it begins in
+fn _rkc_g_piece(z, count): i64 {
+    var g = z - RKC_G_Z;
+    if (load64(z + RKC_Z_STOP) == 1) { return 0; }
+    # Making one is work as well, also when nothing of it is seen: its points have cost a root each.
+    _rkc_z_spend(z, 10 + count * 7);
+    var m: *f64 = _rkc_floats(z + RKC_Z_MATRIX);
+    var p: *f64 = _rkc_floats(z + RKC_Z_POINTS);
+    var x0: f64 = 0.0;
+    var y0: f64 = 0.0;
+    var x1: f64 = 0.0;
+    var y1: f64 = 0.0;
+    var area: f64 = 0.0;
+    for (var i = 0; i < count; i += 1) {
+        var x: f64 = _rkc_tame(m[0] * p[i * 2] + m[2] * p[i * 2 + 1] + m[4]);
+        var y: f64 = _rkc_tame(m[1] * p[i * 2] + m[3] * p[i * 2 + 1] + m[5]);
+        p[i * 2] = x;
+        p[i * 2 + 1] = y;
+        if (i == 0) {
+            x0 = x;
+            x1 = x;
+            y0 = y;
+            y1 = y;
+            continue;
+        }
+        if (x < x0) { x0 = x; }
+        if (x > x1) { x1 = x; }
+        if (y < y0) { y0 = y; }
+        if (y > y1) { y1 = y; }
+        area = area + (p[i * 2 - 2] - p[0]) * (y - p[1]) - (x - p[0]) * (p[i * 2 - 1] - p[1]);
+    }
+    var r: *f64 = _rkc_floats(g + RKC_G_PEN + RKC_N_LO_X);
+    if ((x1 <= r[0]) || (y1 <= r[1]) || (x0 >= r[2]) || (y0 >= r[3]) || (area == 0.0)) { return 0; }
+    # Where it is cut off
+    var inside = (x0 >= r[0]) && (y0 >= r[1]) && (x1 <= r[2]) && (y1 <= r[3]);
+    # The bands that it is in. ⚠ Before there is any memory for it: of a wide stroke a hundred thousand pieces may end
+    # right above the picture.
+    var bands = load64(g + RKC_G_BANDS);
+    var band = load64(g + RKC_G_BAND);
+    if (y0 < 0.0) { y0 = 0.0; }
+    if (y1 > r[3]) { y1 = r[3]; }
+    var first = f64_to(y0) / band;
+    var last = f64_to(y1) / band;
+    if (last >= bands) { last = bands - 1; }
+    if ((first > last) || (y1 <= 0.0) || (x1 <= 0.0)) { return 0; }
+    # A line can be cut at four places. What is not needed of this goes back at the end.
+    var most = count;
+    if (inside == 0) { most = count * 5; }
+    var e = _rkc_work_alloc(RKC_PC_POINTS + most * 16);
+    if (e == 0) {
+        store64(z + RKC_Z_STOP, 1);
+        return _rkc_g_fail(g, RKC_ERR_MEMORY);
+    }
+    var to = e + RKC_PC_POINTS;
+    var n = 0;
+    for (var i = 0; i < count; i += 1) {
+        # All of them the same way around
+        var a = i;
+        var b = i + 1;
+        if (area < 0.0) { a = count - i; b = a - 1; }
+        if (a == count) { a = 0; }
+        if (b == count) { b = 0; }
+        var ax: f64 = p[a * 2];
+        var ay: f64 = p[a * 2 + 1];
+        if (inside == 1) {
+            store64(to + n * 16, _rkc_fixed(ax));
+            store64(to + n * 16 + 8, _rkc_fixed(ay));
+            n = n + 1;
+            continue;
+        }
+        var dx: f64 = p[b * 2] - ax;
+        var dy: f64 = p[b * 2 + 1] - ay;
+        var at: f64[5];
+        at[0] = 0.0;
+        var c = 1;
+        for (var s = 0; s < 4; s += 1) {
+            var from: f64 = ax;
+            var by: f64 = dx;
+            if ((s & 1) == 1) { from = ay; by = dy; }
+            if (by == 0.0) { continue; }
+            var t: f64 = (r[s] - from) / by;
+            if ((t <= 0.0) || (t >= 1.0)) { continue; }
+            var j = c;
+            while (j > 1) {
+                if (at[j - 1] <= t) { break; }
+                at[j] = at[j - 1];
+                j = j - 1;
+            }
+            at[j] = t;
+            c = c + 1;
+        }
+        for (var s = 0; s < c; s += 1) { n = _rkc_piece_put(r, to, n, ax + dx * at[s], ay + dy * at[s]); }
+    }
+    if (inside == 0) {
+        _rkc_z_spend(z, count * 7);
+        _rkc_work_less(e, RKC_PC_POINTS + most * 16, RKC_PC_POINTS + n * 16);
+    }
+    store64(e + RKC_PC_LAST, last);
+    store64(e + RKC_PC_N, n);
+    var head = load64(g + RKC_G_PIECES) + first * 8;
+    store64(e + RKC_PC_NEXT, load64(head));
+    store64(head, e);
+    return 0;
+}
+
+# `some` pieces from `e` on as a path, in a canvas that begins at (left, top). Their lines go through `through` rows.
+fn _rkc_g_pieces(e, some, points, through, left, top, rows, crisp): i64 {
+    if (crisp == 1) { points = (points + through) * 2; }
+    var path = sd_path_new_cap(points + some, points);
+    if (path == 0) { return 0; }
+    for (var k = 0; k < some; k += 1) {
+        var p = e + RKC_PC_POINTS;
+        var n = load64(e + RKC_PC_N);
+        var ax: f64 = f64_from(load64(p) - left) / 65536.0;
+        var ay: f64 = f64_from(load64(p + 8) - top) / 65536.0;
+        if (crisp == 1) {
+            sd_path_moveto(path, _rkc_side(ax, 0 - 2, 20000) * SD_ONE, _rkc_side(ay, 0, rows) * SD_ONE);
+        } else {
+            sd_path_moveto(path, load64(p) - left, load64(p + 8) - top);
+        }
+        for (var i = 1; i <= n; i += 1) {
+            p = p + 16;
+            if (i == n) {
+                if (crisp == 0) { break; }
+                p = e + RKC_PC_POINTS;
+            }
+            if (crisp == 1) {
+                var bx: f64 = f64_from(load64(p) - left) / 65536.0;
+                var by: f64 = f64_from(load64(p + 8) - top) / 65536.0;
+                _rkc_stairs(path, ax, ay, bx, by, 0, rows);
+                ax = bx;
+                ay = by;
+            } else {
+                sd_path_lineto(path, load64(p) - left, load64(p + 8) - top);
+            }
+        }
+        sd_path_close(path);
+        e = load64(e + RKC_PC_NEXT);
+    }
+    return path;
+}
+
+# The pieces from `e` on are all that is in one place of a band: they become coverage and are laid on. (x0, y0) is the
+# corner of the stroke in the drawing, `crisp` 1 when its edges go along the sides of pixels, and up to one pixel
+# further then. `plain`: no piece lies over another. 0 after an error.
+fn _rkc_g_place(g, e, paint, alpha, crisp, plain, x0, y0): i64 {
+    var left = load64(e + RKC_PC_X0);
+    var right = load64(e + RKC_PC_X1);
+    var top = load64(e + RKC_PC_Y0);
+    var end = load64(e + RKC_PC_Y1);
+    var all = 0;
+    var through = 0;
+    var area: f64 = 0.0;
+    var q = e;
+    while (q != 0) {
+        if (load64(q + RKC_PC_X0) < left) { left = load64(q + RKC_PC_X0); }
+        if (load64(q + RKC_PC_X1) > right) { right = load64(q + RKC_PC_X1); }
+        if (load64(q + RKC_PC_Y0) < top) { top = load64(q + RKC_PC_Y0); }
+        if (load64(q + RKC_PC_Y1) > end) { end = load64(q + RKC_PC_Y1); }
+        var part: f64 = load64(q + RKC_PC_AREA);
+        area = area + part;
+        all = all + load64(q + RKC_PC_N);
+        through = through + load64(q + RKC_PC_ROWS);
+        q = load64(q + RKC_PC_NEXT);
+    }
+    var w = right - left;
+    var high = end - top;
+    if (high <= 0) { return 1; }
+    if (_rkc_g_spend(g, w * high * 2 + all * 12 + _rkc_in_order(all) + through * 6 + 50) == 0) { return 0; }
+    var cv = sd_canvas_new(w, high);
+    if (cv == 0) { return _rkc_g_fail(g, RKC_ERR_MEMORY); }
+    sd_canvas_set_aa(cv, SD_AA_AREA);
+    var now = load64(g + RKC_G_MEM + RKC_W_NOW);
+    var pos = load64(g + RKC_G_MEM + RKC_W_POS);
+    while (e != 0) {
+        # As many pieces as go into sadish at once. That is all of them but for a map, and where it is not, two of them
+        # that meet in a pixel count for the larger and not for both.
+        var pieces = 0;
+        var points = 0;
+        through = 0;
+        q = e;
+        while ((q != 0) && (points + through < _RKC_EDGES)) {
+            pieces = pieces + 1;
+            points = points + load64(q + RKC_PC_N);
+            if (crisp == 1) { through = through + load64(q + RKC_PC_ROWS); }
+            q = load64(q + RKC_PC_NEXT);
+        }
+        var path = _rkc_g_pieces(e, pieces, points, through, left * SD_ONE, top * SD_ONE, high, crisp);
+        if (path == 0) { return _rkc_g_fail(g, RKC_ERR_MEMORY); }
+        if (sd_canvas_fill_union(cv, path, SD_FILL_NONZERO) == SADISH_ERR_OOM) {
+            return _rkc_g_fail(g, RKC_ERR_MEMORY);
+        }
+        # Pieces lie over each other at every corner. In a small drawing that is seen, and in a large one where it is
+        # more than corners. Few are looked at in any case: a thin line that is drawn twice does not show by its area.
+        if ((plain == 0) && (crisp == 0) && (points == all)) {
+            var look = (load64(g + RKC_G_SMALL) == 1) || (all <= _RKC_FEW);
+            if (look == 0) { look = _rkc_covered(cv) < area * 0.95; }
+            if (look == 1) {
+                var err = _rkc_g_compare(g, cv, path, SD_FILL_NONZERO, 1);
+                if (err != RKC_OK) { return _rkc_g_fail(g, err); }
+            }
+        }
+        e = q;
+        _rkc_work_back(g + RKC_G_MEM, now, pos);
+    }
+    _rkc_lay(g, cv, paint, alpha, x0 + left, y0 + top);
+    return 1;
+}
+
+# The pieces are all there, and are filled band after band. In each of them those that are in one place have a canvas of
+# their own, with a gap of `_RKC_GAP` columns to the next: of a large frame only its sides are filled, and not all that
+# is between them.
+fn _rkc_g_bands(g, paint, alpha, crisp, plain, x0, y0, w, h): i64 {
+    var bands = load64(g + RKC_G_BANDS);
+    var heads = load64(g + RKC_G_PIECES);
+    var rows = load64(g + RKC_G_BAND);
+    # For each field of so many columns: how many pieces begin in it, less those that ended in the one before; and the
+    # list of those in the place that begins there
+    var fields = w / _RKC_GAP + 2;
+    var marks = _rkc_work_alloc(fields * 16);
+    if (marks == 0) { return _rkc_g_fail(g, RKC_ERR_MEMORY); }
+    var lists = marks + fields * 8;
+    var now = load64(g + RKC_G_MEM + RKC_W_NOW);
+    var pos = load64(g + RKC_G_MEM + RKC_W_POS);
+    for (var b = 0; b < bands; b += 1) {
+        var first = load64(heads + b * 8);
+        if (first == 0) { continue; }
+        var top = b * rows;
+        var high = h - top;
+        if (high > rows) { high = rows; }
+        memset(marks, 0, fields * 16);
+        var work = fields / 4;
+        var e = first;
+        while (e != 0) {
+            _rkc_piece_look(e, top * SD_ONE, (top + high) * SD_ONE, w);
+            work = work + 10 + load64(e + RKC_PC_N) * 2;
+            var from = marks + load64(e + RKC_PC_X0) / _RKC_GAP * 8;
+            var to = marks + (load64(e + RKC_PC_X1) - 1) / _RKC_GAP * 8 + 8;
+            store64(from, load64(from) + 1);
+            store64(to, load64(to) - 1);
+            e = load64(e + RKC_PC_NEXT);
+        }
+        if (_rkc_g_spend(g, work) == 0) { return 0; }
+        # Each field gets the number of the one where its place begins.
+        var deep = 0;
+        var place = 0;
+        for (var i = 0; i < fields; i += 1) {
+            if (deep == 0) { place = i; }
+            deep = deep + load64(marks + i * 8);
+            store64(marks + i * 8, place);
+        }
+        e = first;
+        while (e != 0) {
+            var next = load64(e + RKC_PC_NEXT);
+            var list = lists + load64(marks + load64(e + RKC_PC_X0) / _RKC_GAP * 8) * 8;
+            store64(e + RKC_PC_NEXT, load64(list));
+            store64(list, e);
+            e = next;
+        }
+        for (var i = 0; i < fields; i += 1) {
+            e = load64(lists + i * 8);
+            if (e == 0) { continue; }
+            if (_rkc_g_place(g, e, paint, alpha, crisp, plain, x0, y0) == 0) { return 0; }
+            _rkc_work_back(g + RKC_G_MEM, now, pos);
+            # Those that go on below are in the next band as well.
+            while (e != 0) {
+                var next = load64(e + RKC_PC_NEXT);
+                if (load64(e + RKC_PC_LAST) > b) {
+                    store64(e + RKC_PC_NEXT, load64(heads + b * 8 + 8));
+                    store64(heads + b * 8 + 8, e);
+                }
+                e = next;
+            }
+        }
+    }
+    return 0;
+}
+
+fn _rkc_g_stroke(g, o, k, m: *f64, box: *f64, cut, paint, alpha): i64 {
+    var d = load64(g + RKC_G_DOC);
+    var x0 = load64(g + RKC_G_BOX);
+    var y0 = load64(g + RKC_G_BOX + 8);
+    var w = load64(g + RKC_G_BOX + 16) - x0;
+    var h = load64(g + RKC_G_BOX + 24) - y0;
+    if (_rkc_g_rim(g, x0, y0, w, h, box, cut) == 0) { return 0; }
+    var z = g + RKC_G_Z;
+    memset(z, 0, RKC_Z_POINTS);
+    var half: f64 = load64(k + RKC_LK_WIDTH);
+    half = half * 0.5;
+    var limit: f64 = load64(k + RKC_LK_LIMIT);
+    limit = limit * limit;
+    var t: *f64 = _rkc_floats(z + RKC_Z_MATRIX);
+    var before: f64[6];
+    _rkc_m_set(&before, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+    _rkc_m_copy(t, m);
+    if (load64(k + RKC_LK_FIXED) == 1) {
+        # The pen is on the screen, and the points come to it there.
+        _rkc_m_copy(&before, m);
+        _rkc_m_set(t, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+    }
+    # What the transform makes of a length along x and along y, and the most that it makes of any
+    var s1: f64 = f64_sqrt(t[0] * t[0] + t[1] * t[1]);
+    var s2: f64 = f64_sqrt(t[2] * t[2] + t[3] * t[3]);
+    var s: f64 = f64_sqrt(s1 * s1 + s2 * s2);
+    var unit: f64 = load64(k + RKC_LK_DASH_UNIT);
+    var crisp = load64(k + RKC_LK_CRISP);
+    var hair = 0;
+    if ((crisp == 1) && (half * 2.0 * s1 < 1.0) && (half * 2.0 * s2 < 1.0)) {
+        # Without smooth edges a line thinner than a pixel would be there in one place and not in the next. It is one
+        # pixel wide, and paler for that, as in Chromium.
+        var mean: f64 = (s1 + s2) * 0.5;
+        alpha = f64_to(f64_from(alpha) * half * 2.0 * mean + 0.5);
+        unit = unit * mean;
+        half = 0.5;
+        hair = 1;
+        if (load64(k + RKC_LK_FIXED) == 0) { _rkc_m_copy(&before, m); }
+        _rkc_m_set(t, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+        s = 1.4142135623730951;
+    }
+    t[4] = t[4] - f64_from(x0);
+    t[5] = t[5] - f64_from(y0);
+    var bend: f64 = 4.0 * _RKC_NEAR / (half * s);
+    if (bend > 0.3) { bend = 0.3; }
+    var margin: f64 = _rkc_reach(k, half) * s;
+    store64(z + RKC_Z_HALF, half);
+    store64(z + RKC_Z_CAP, load64(k + RKC_LK_CAP));
+    store64(z + RKC_Z_JOIN, load64(k + RKC_LK_JOIN));
+    # A corner as long as that of a whole pixel would be many times that of the line.
+    if (hair == 1) { store64(z + RKC_Z_JOIN, SD_JOIN_BEVEL); }
+    store64(z + RKC_Z_LIMIT, limit);
+    store64(z + RKC_Z_BEND, bend);
+    store64(z + RKC_Z_MARGIN, margin);
+    store64(z + RKC_Z_FILL, &_rkc_g_piece);
+    store64(z + RKC_Z_WORK, load64(g + RKC_G_WORK));
+    memcpy(z + RKC_Z_LO_X, g + RKC_G_PEN + RKC_N_LO_X, 32);
+    var dashes = load64(k + RKC_LK_DASH_N);
+    var tone = alpha;
+    if (dashes > 0) {
+        store64(z + RKC_Z_DASH, load64(d + RKC_D_DASHES + RKC_L_AT) + load64(k + RKC_LK_DASH) * RKC_H_SIZE);
+        store64(z + RKC_Z_DASH_N, dashes);
+        store64(z + RKC_Z_DASH_PC, load64(k + RKC_LK_DASH_PC));
+        store64(z + RKC_Z_DASH_UNIT, unit);
+        var all: f64 = _rkc_dash_before(z, dashes);
+        # What is left of the colour when the dashes are too fine or too many to be seen: as much as they cover. With
+        # ends that go out of them they cover everything. An outline of no length has dashes of none.
+        if ((load64(k + RKC_LK_CAP) == SD_CAP_BUTT) && (all > 0.0)) {
+            var e: *f64 = _rkc_floats(load64(z + RKC_Z_DASH) + dashes * RKC_H_SIZE);
+            tone = f64_to(f64_from(alpha) * (_rkc_dash_along(z, e[0], e[1]) / all) + 0.5);
+        }
+        if ((all * s < _RKC_TONE) || ((all > 0.0) == 0)) { dashes = 0; alpha = tone; }
+        if ((dashes & 1) == 1) { all = all * 2.0; }
+        var from: f64 = load64(k + RKC_LK_DASH_FROM);
+        store64(z + RKC_Z_DASH_N, dashes);
+        store64(z + RKC_Z_DASH_ALL, all);
+        store64(z + RKC_Z_DASH_FROM, from * unit);
+    }
+    var rows = _RKC_BAND;
+    if (load64(g + RKC_G_SMALL) == 0) { rows = _RKC_BAND * 4; }
+    store64(g + RKC_G_BAND, rows);
+    var bands = (h + rows - 1) / rows;
+    var heads = _rkc_work_alloc(bands * 8 + 8);
+    if (heads == 0) { return _rkc_g_fail(g, RKC_ERR_MEMORY); }
+    memset(heads, 0, bands * 8 + 8);
+    store64(g + RKC_G_PIECES, heads);
+    store64(g + RKC_G_BANDS, bands);
+    var verbs = load64(d + RKC_B_VERBS + RKC_L_AT) + load64(o + RKC_O_VERB);
+    var points = load64(d + RKC_B_POINTS + RKC_L_AT) + load64(o + RKC_O_POINT) * 16;
+    var now = load64(g + RKC_G_MEM + RKC_W_NOW);
+    var pos = load64(g + RKC_G_MEM + RKC_W_POS);
+    if ((_rkc_z_trace(z, verbs, load64(o + RKC_O_VERBS), points, &before) == 0) && (load64(z + RKC_Z_STOP) == 0)) {
+        # More dashes than anyone could see
+        _rkc_work_back(g + RKC_G_MEM, now, pos);
+        memset(heads, 0, bands * 8 + 8);
+        store64(z + RKC_Z_DASH_N, 0);
+        store64(z + RKC_Z_DASHES, 0);
+        store64(z + RKC_Z_OPEN, 0);
+        store64(z + RKC_Z_STRIP_N, 0);
+        store64(z + RKC_Z_LATE, 0);
+        dashes = 0;
+        alpha = tone;
+        _rkc_z_trace(z, verbs, load64(o + RKC_O_VERBS), points, &before);
+    }
+    store64(g + RKC_G_WORK, load64(z + RKC_Z_WORK));
+    if (_rkc_g_spend(g, 0) == 0) { return 0; }
+    if (load64(g + RKC_G_ERR) != RKC_OK) { return 0; }
+    # Of a line, and of a circle that is wider than its stroke, no piece lies over another.
+    var plain = (load64(o + RKC_O_PLAIN) == 1) && (dashes == 0);
+    return _rkc_g_bands(g, paint, alpha, crisp, plain, x0, y0, w, h);
+}
+
+# ---- shapes and groups ----
+
+fn _rkc_g_shape(g, o): i64 {
+    var d = load64(g + RKC_G_DOC);
+    if (_rkc_g_spend(g, 20) == 0) { return 0; }
+    var k = load64(d + RKC_D_LOOKS + RKC_L_AT) + load64(o + RKC_O_LOOK);
+    var m: f64[6];
+    _rkc_m_copy(&m, g + RKC_G_ROOT);
+    _rkc_m_mul(&m, load64(d + RKC_D_MATRICES + RKC_L_AT) + load64(o + RKC_O_MATRIX));
+    if (_rkc_m_ok(&m) == 0) { return 0; }
+    var box: f64[4];
+    _rkc_m_box(g + RKC_G_ROOT, o + RKC_O_BOX, &box);
+    var more: f64 = 0.0;
+    var half: f64 = load64(k + RKC_LK_WIDTH);
+    if (load64(o + RKC_O_FIXED) == 1) { more = _rkc_reach(k, half * 0.5); }
+    if (load64(k + RKC_LK_CRISP) == 1) { more = more + 1.0; }
+    if (_rkc_g_see(g, &box, more) == 0) { return 0; }
+    var cut = _rkc_g_clip(g, o);
+    var now = load64(g + RKC_G_MEM + RKC_W_NOW);
+    var pos = load64(g + RKC_G_MEM + RKC_W_POS);
+    var first = load64(k + RKC_LK_STROKE_FIRST);
+    for (var i = 0; i < 2; i += 1) {
+        if (i == first) {
+            var fa: f64 = load64(k + RKC_LK_FILL_ALPHA);
+            var fill = _rkc_byte(fa * 255.0);
+            if ((load64(k + RKC_LK_FILL_PAINT) != RKC_NO_PAINT) && (fill > 0)) {
+                _rkc_g_fill(g, o, k, &m, &box, cut, load64(k + RKC_LK_FILL_PAINT), fill);
+            }
+        } else {
+            var la: f64 = load64(k + RKC_LK_STROKE_ALPHA);
+            var line = _rkc_byte(la * 255.0);
+            if ((load64(k + RKC_LK_STROKE_PAINT) != RKC_NO_PAINT) && (line > 0)) {
+                _rkc_g_stroke(g, o, k, &m, &box, cut, load64(k + RKC_LK_STROKE_PAINT), line);
+            }
+        }
+        _rkc_work_back(g + RKC_G_MEM, now, pos);
+    }
+    return 0;
+}
+
+# A layer for the group `o`. 0 when nothing of it is seen, and none is made.
+fn _rkc_g_open(g, o): i64 {
+    var box: f64[4];
+    _rkc_m_box(g + RKC_G_ROOT, o + RKC_O_BOX, &box);
+    var up = load64(g + RKC_G_LAYER);
+    var b = g + RKC_G_BOX;
+    var more: f64 = 0.0;
+    if (load64(o + RKC_O_FIXED) == 1) { more = 100000.0; }
+    if (_rkc_g_see(g, &box, more) == 0) { return 0; }
+    var l = up + RKC_Y_SIZE;
+    store64(l + RKC_Y_NOW, load64(g + RKC_G_MEM + RKC_W_NOW));
+    store64(l + RKC_Y_POS, load64(g + RKC_G_MEM + RKC_W_POS));
+    memcpy(l + RKC_Y_X0, b, 32);
+    store64(l + RKC_Y_DX, 0 - load64(b));
+    store64(l + RKC_Y_DY, 0 - load64(b + 8));
+    var w = load64(b + 16) - load64(b);
+    var h = load64(b + 24) - load64(b + 8);
+    if (_rkc_g_spend(g, w * h * 3) == 0) { return 0; }
+    var opacity: f64 = load64(o + RKC_O_LOOK);
+    store64(l + RKC_Y_OPACITY, _rkc_byte(opacity * 255.0));
+    store64(l + RKC_Y_STRIDE, w);
+    store64(l + RKC_Y_KIND, RKC_ONTO_PREMUL);
+    var to = 0;
+    if (load64(up + RKC_Y_KIND) == RKC_ONTO_COVERAGE) {
+        store64(l + RKC_Y_KIND, RKC_ONTO_COVERAGE);
+        to = _rkc_work_alloc(w * h);
+        if (to != 0) { memset(to, 0, w * h); }
+    } else {
+        to = sd_surface_new(w, h);
+    }
+    if (to == 0) { _rkc_g_fail(g, RKC_ERR_MEMORY); return 0; }
+    store64(l + RKC_Y_TO, to);
+    store64(g + RKC_G_LAYER, l);
+    return 1;
+}
+
+fn _rkc_g_close(g): i64 {
+    var l = load64(g + RKC_G_LAYER);
+    _rkc_lay_group(l, l - RKC_Y_SIZE);
+    _rkc_work_back(g + RKC_G_MEM, load64(l + RKC_Y_NOW), load64(l + RKC_Y_POS));
+    store64(g + RKC_G_LAYER, l - RKC_Y_SIZE);
+    return 0;
+}
+
+# `transform` of the outermost <svg>: about the middle of the drawing
+fn _rkc_g_turn(g, m: *f64): i64 {
+    var cx: f64 = load64(g + RKC_G_W);
+    var cy: f64 = load64(g + RKC_G_H);
+    cx = cx * 0.5;
+    cy = cy * 0.5;
+    var t: f64[6];
+    _rkc_m_set(m, 1.0, 0.0, 0.0, 1.0, cx, cy);
+    _rkc_m_mul(m, load64(g + RKC_G_DOC) + RKC_D_TURN);
+    _rkc_m_set(&t, 1.0, 0.0, 0.0, 1.0, -cx, -cy);
+    return _rkc_m_mul(m, &t);
+}
+
+# From the units of the outermost <svg> to w x h pixels
+fn _rkc_g_root(g, d): i64 {
+    var m: *f64 = _rkc_floats(g + RKC_G_ROOT);
+    var t: f64[6];
+    _rkc_m_set(m, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+    if (load64(d + RKC_D_TURNED) == 1) { _rkc_g_turn(g, m); }
+    var v: *f64 = _rkc_floats(d + RKC_D_VIEW);
+    var w: f64 = load64(g + RKC_G_W);
+    var h: f64 = load64(g + RKC_G_H);
+    var said = load64(d + RKC_D_SAID);
+    if ((said & RKC_SAID_VIEWBOX) != 0) {
+        _rkc_fit(&t, v, w, h, load64(d + RKC_D_ASPECT));
+    } else {
+        # Without a viewBox the picture is drawn as large as it says it is and then stretched, where it says so, and
+        # a unit is a pixel where it does not. A browser does the same.
+        var sx: f64 = 1.0;
+        var sy: f64 = 1.0;
+        if (((said & RKC_SAID_WIDTH) != 0) && (v[2] > 0.0)) { sx = w / v[2]; }
+        if (((said & RKC_SAID_HEIGHT) != 0) && (v[3] > 0.0)) { sy = h / v[3]; }
+        _rkc_m_set(&t, sx, 0.0, 0.0, sy, 0.0, 0.0);
+    }
+    return _rkc_m_mul(m, &t);
+}
+
+# The work that one draw of `d` may do, when `seen` pixels of it are on the surface
+fn _rkc_g_patience(d, seen): i64 {
+    if (load64(d + RKC_D_PATIENCE) > 0) { return load64(d + RKC_D_PATIENCE); }
+    var n = RKC_WORK_ALWAYS + seen * RKC_WORK_PIXEL + load64(d + RKC_B_POINTS + RKC_L_USED) / 16 * RKC_WORK_POINT;
+    if (n > RKC_MAX_WORK) { return RKC_MAX_WORK; }
+    return n;
+}
+
+# The whole list onto the first layer, which the caller has filled in
+fn _rkc_g_all(g, d, w, h, ink): i64 {
+    var wf: f64 = f64_from(w);
+    var hf: f64 = f64_from(h);
+    var l = g + RKC_G_LAYERS;
+    if ((load64(l + RKC_Y_X0) >= load64(l + RKC_Y_X1)) || (load64(l + RKC_Y_Y0) >= load64(l + RKC_Y_Y1))) {
+        return RKC_OK;
+    }
+    var seen = (load64(l + RKC_Y_X1) - load64(l + RKC_Y_X0)) * (load64(l + RKC_Y_Y1) - load64(l + RKC_Y_Y0));
+    var src = load64(d + RKC_D_SRC);
+    if (src != 0) {
+        # A file with percentages that says no size: it is read for this one. That is work as well.
+        var len = load64(d + RKC_D_SRC_N);
+        var patience = _rkc_g_patience(d, seen) - len * 4;
+        if (patience <= 0) { return RKC_ERR_WORK; }
+        var e: i64[2];
+        var own = _rkc_read_for(load64(d + RKC_D_ALLOC), src, len, &e, wf, hf);
+        if (own == 0) { return rkc_err_code(&e); }
+        store64(own + RKC_D_PATIENCE, patience);
+        var code = _rkc_g_all(g, own, w, h, ink);
+        rkc_free(own);
+        return code;
+    }
+    store64(g + RKC_G_DOC, d);
+    store64(g + RKC_G_W, wf);
+    store64(g + RKC_G_H, hf);
+    store64(g + RKC_G_INK, ink);
+    store64(g + RKC_G_SMALL, w * h <= _RKC_SMALL);
+    store64(g + RKC_G_CLIP_AT, 0 - 2);
+    store64(g + RKC_G_ERR, RKC_OK);
+    store64(g + RKC_G_LAYER, l);
+    store64(g + RKC_G_WORK, _rkc_g_patience(d, seen));
+    _rkc_g_root(g, d);
+    _rkc_work_begin(g + RKC_G_MEM, load64(d + RKC_D_ALLOC), RKC_MAX_DRAW + seen * RKC_MAX_DRAW_PIXEL);
+    var before = _rkc_work;
+    _rkc_work = g + RKC_G_MEM;
+    var hook = sd_alloc_set(&_rkc_work_alloc);
+    if (_rkc_widen(load64(l + RKC_Y_X1) - load64(l + RKC_Y_X0)) == 0) { _rkc_g_fail(g, RKC_ERR_MEMORY); }
+    var ops = load64(d + RKC_D_OPS + RKC_L_AT);
+    var n = load64(d + RKC_D_OPS + RKC_L_USED) / RKC_O_SIZE;
+    if (load64(d + RKC_D_NOTHING) == 1) { n = 0; }
+    if (load64(d + RKC_D_GROUND) != RKC_NO_PAINT) {
+        var alpha: f64 = load64(d + RKC_D_GROUND_ALPHA);
+        _rkc_g_ground(g, load64(d + RKC_D_GROUND), _rkc_byte(alpha * 255.0));
+    }
+    var i = 0;
+    while (i < n) {
+        if (load64(g + RKC_G_ERR) != RKC_OK) { break; }
+        var o = ops + i * RKC_O_SIZE;
+        var kind = load64(o + RKC_O_KIND);
+        if (kind == RKC_OP_SHAPE) {
+            _rkc_g_shape(g, o);
+        } elif (kind == RKC_OP_GROUP) {
+            if (_rkc_g_open(g, o) == 0) { i = load64(o + RKC_O_POINT); }
+        } elif (kind == RKC_OP_END) {
+            _rkc_g_close(g);
+        }
+        i = i + 1;
+    }
+    sd_alloc_set(hook);
+    _rkc_work = before;
+    _rkc_work_end(g + RKC_G_MEM);
+    return load64(g + RKC_G_ERR);
+}
+
+# The first layer: kind, where to, and what of w x h pixels at (x, y) is on something of tw x th
+fn _rkc_g_onto(g, kind, to, stride, x, y, w, h, tw, th): i64 {
+    var l = g + RKC_G_LAYERS;
+    store64(l + RKC_Y_KIND, kind);
+    store64(l + RKC_Y_TO, to);
+    store64(l + RKC_Y_STRIDE, stride);
+    store64(l + RKC_Y_DX, x);
+    store64(l + RKC_Y_DY, y);
+    store64(l + RKC_Y_OPACITY, 255);
+    var x0 = 0;
+    var y0 = 0;
+    if (x < 0) { x0 = 0 - x; }
+    if (y < 0) { y0 = 0 - y; }
+    if (x + w > tw) { w = tw - x; }
+    if (y + h > th) { h = th - y; }
+    store64(l + RKC_Y_X0, x0);
+    store64(l + RKC_Y_Y0, y0);
+    store64(l + RKC_Y_X1, w);
+    store64(l + RKC_Y_Y1, h);
+    return 0;
+}
+
+# What can be asked for at all
+fn _rkc_g_asked(doc, to, x, y, w, h): i64 {
+    if ((doc == 0) || (to == 0) || (w <= 0) || (h <= 0)) { return RKC_ERR_ARGS; }
+    if ((w > RKC_MAX_SIDE) || (h > RKC_MAX_SIDE)) { return RKC_ERR_SIZE; }
+    if ((x > 1000000000) || (x < 0 - 1000000000) || (y > 1000000000) || (y < 0 - 1000000000)) { return RKC_ERR_SIZE; }
+    return RKC_OK;
+}
+
+fn _rkc_draw_onto(doc, surface, x, y, w, h, ink, kind): i64 {
+    var e = _rkc_g_asked(doc, surface, x, y, w, h);
+    if (e != RKC_OK) { return e; }
+    var a = load64(doc + RKC_D_ALLOC);
+    var g = _rkc_take(a, RKC_G_SIZE);
+    if (g == 0) { return RKC_ERR_MEMORY; }
+    _rkc_g_onto(g, kind, surface, 0, x, y, w, h, sd_surface_width(surface), sd_surface_height(surface));
+    e = _rkc_g_all(g, doc, w, h, ink);
+    _rkc_give(a, g, RKC_G_SIZE);
+    return e;
+}
+
+# @public — how long one draw of this document may take: about so many milliseconds on a desktop processor, or as long
+# as its size and the file's ask for when `ms` is 0, as it is at first. It is counted and not measured, so a file ends
+# at the same place on every machine and every time. What does not end before is RKC_ERR_WORK. For a program that draws
+# what strangers send and has to answer in between.
+fn rkc_patience(doc, ms): i64 {
+    if (ms > 3600000) { ms = 3600000; }
+    store64(doc + RKC_D_PATIENCE, ms * 100000);
+    return 0;
+}
+
+# @public — draws the document into the w x h pixels at (x, y) of an SdSurface, over what is there. What lies outside
+# of the surface is left out, so x and y may be anything. Everything the file leaves to the program is drawn in `ink`, a
+# colour of sadish's (sd_rgb, sd_rgba): what has no colour of its own but `currentColor`.
+#
+# For a surface that is opaque: each pixel it touches becomes so. rkc_draw_premul is for one that is not. Answers
+# RKC_OK or another RkcErr. ⚠ After RKC_ERR_WORK and RKC_ERR_MEMORY a part of the picture is there.
+fn rkc_draw(doc, surface, x, y, w, h, ink): i64 {
+    return _rkc_draw_onto(doc, surface, x, y, w, h, ink, RKC_ONTO_SOLID);
+}
+
+# @public — as rkc_draw, for a surface with an alpha of its own, multiplied into its colours (sadish's premul.cyr). On
+# an opaque one both draw the same, but for a level here and there.
+fn rkc_draw_premul(doc, surface, x, y, w, h, ink): i64 {
+    return _rkc_draw_onto(doc, surface, x, y, w, h, ink, RKC_ONTO_PREMUL);
+}
+
+# @public — the drawing as coverage alone: a byte a pixel, 0 where nothing is and 255 where no ground shows, into the
+# w x h pixels at `to`, whose rows begin `stride` bytes after each other. What was there is overwritten. It is the
+# alpha of the picture, whatever its colours are, for a program that puts one colour on it.
+fn rkc_coverage(doc, to, stride, w, h): i64 {
+    var e = _rkc_g_asked(doc, to, 0, 0, w, h);
+    if ((e == RKC_OK) && (stride < w)) { e = RKC_ERR_ARGS; }
+    if (e != RKC_OK) { return e; }
+    for (var j = 0; j < h; j += 1) { memset(to + j * stride, 0, w); }
+    var a = load64(doc + RKC_D_ALLOC);
+    var g = _rkc_take(a, RKC_G_SIZE);
+    if (g == 0) { return RKC_ERR_MEMORY; }
+    _rkc_g_onto(g, RKC_ONTO_COVERAGE, to, stride, 0, 0, w, h, w, h);
+    e = _rkc_g_all(g, doc, w, h, 0);
+    _rkc_give(a, g, RKC_G_SIZE);
+    return e;
+}

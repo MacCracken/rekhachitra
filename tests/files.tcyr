@@ -1,0 +1,481 @@
+# files.tcyr — what is refused and with which words, in which line; each limit; the size a document has; and what was
+# passed over.
+include "tests/help.cyr"
+
+const X = "xmlns=\"http://www.w3.org/2000/svg\"";
+var f_text = 0;                # T_BIG bytes
+const F_BIG = 20000000;
+var f_len = 0;
+
+fn f_add(s): i64 { var n = strlen(s); memcpy(f_text + f_len, s, n); f_len = f_len + n; return 0; }
+fn f_times(s, n): i64 { for (var i = 0; i < n; i += 1) { f_add(s); } return 0; }
+
+# The file so far: its error, or 0
+fn f_error(): i64 {
+    var d = rkc_read(t_allocator(), f_text, f_len, &t_err);
+    rkc_free(d);
+    if (d != 0) { return RKC_OK; }
+    return rkc_err_code(&t_err);
+}
+
+# `s` is refused with this code in this line.
+fn e_is(s, code, line): i64 {
+    var d = t_read(s);
+    rkc_free(d);
+    if (d != 0) { return assert_eq(0, code, s); }
+    if (rkc_err_code(&t_err) != code) { return assert_eq(rkc_err_code(&t_err), code, s); }
+    return assert_eq(rkc_err_line(&t_err), line, s);
+}
+
+fn t_errors() {
+    e_is("", RKC_ERR_NOT_SVG, 1);
+    e_is("\n\n", RKC_ERR_NOT_SVG, 3);
+    e_is("hello", RKC_ERR_NOT_SVG, 1);
+    e_is("<html/>", RKC_ERR_NOT_SVG, 1);
+    e_is("<!-- a\nb -->\n<g/>", RKC_ERR_NOT_SVG, 3);
+    e_is("<svg xmlns='http://x'/>", RKC_ERR_NOT_SVG, 1);
+    e_is("<svg>\n<g>\n</svg>", RKC_ERR_TAG, 3);
+    e_is("<svg>\n<g>\n</h></svg>", RKC_ERR_TAG, 3);
+    e_is("<svg></svg></svg>", RKC_ERR_TAG, 1);
+    e_is("<svg>\n<g>", RKC_ERR_END, 2);
+    e_is("<svg>\n<g", RKC_ERR_END, 2);
+    e_is("<svg>\n<g a", RKC_ERR_END, 2);
+    e_is("<svg>\n<g a=", RKC_ERR_END, 2);
+    e_is("<svg>\n<g a='", RKC_ERR_END, 2);
+    e_is("<svg>\n<g a='b", RKC_ERR_END, 2);
+    e_is("<svg>\n<g a='b'", RKC_ERR_END, 2);
+    e_is("<svg>\n<g /", RKC_ERR_END, 2);
+    e_is("<svg>\n</sv", RKC_ERR_END, 2);
+    e_is("<svg>\n</svg", RKC_ERR_END, 2);
+    e_is("<svg>\n<", RKC_ERR_END, 2);
+    e_is("<svg><![CDATA[ ]] >", RKC_ERR_END, 1);
+    e_is("<!DOCTYPE svg [\n<svg/>", RKC_ERR_END, 2);
+    e_is("<svg>\n\n<g a=b/></svg>", RKC_ERR_XML, 3);
+    e_is("<svg>\n<g a='1' a='2'/></svg>", RKC_ERR_XML, 2);
+    e_is("<svg><g a='1'b='2'/></svg>", RKC_ERR_XML, 1);
+    e_is("<svg><g a='<'/></svg>", RKC_ERR_XML, 1);
+    e_is("<svg><g a/></svg>", RKC_ERR_XML, 1);
+    e_is("<svg>< g/></svg>", RKC_ERR_XML, 1);
+    e_is("<svg><1/></svg>", RKC_ERR_XML, 1);
+    e_is("<svg>\n<!-- -- --></svg>", RKC_ERR_XML, 2);
+    e_is("<svg><!x></svg>", RKC_ERR_XML, 1);
+    e_is("<svg/>\n<svg/>", RKC_ERR_XML, 2);
+    e_is("<svg/>\nx", RKC_ERR_XML, 2);
+    e_is("<svg/>\n<![CDATA[x]]>", RKC_ERR_XML, 2);
+    e_is("<svg>\r\n\r\n]]></svg>", RKC_ERR_XML, 3);
+    e_is("<svg>\r\r\x02</svg>", RKC_ERR_XML, 3);
+    e_is("<svg>\n&nbsp;</svg>", RKC_ERR_ENTITY, 2);
+    e_is("<svg>\n&</svg>", RKC_ERR_ENTITY, 2);
+    e_is("<svg>\n<g a='&b'/></svg>", RKC_ERR_ENTITY, 2);
+    e_is("<svg><g a='&#'/></svg>", RKC_ERR_ENTITY, 1);
+    e_is("<svg>&#x;</svg>", RKC_ERR_ENTITY, 1);
+    e_is("<svg>&#x110000;</svg>", RKC_ERR_ENTITY, 1);
+    e_is("<svg>&#99999999999999999999;</svg>", RKC_ERR_ENTITY, 1);
+    e_is("<!DOCTYPE svg [<!ENTITY a 'b'>]>\n<svg>&a;</svg>", RKC_ERR_ENTITY, 2);
+    e_is("<svg>\n\xFF</svg>", RKC_ERR_ENCODING, 2);
+    e_is("<svg>\xC3</svg>", RKC_ERR_ENCODING, 1);
+    e_is("<svg>\xC0\x80</svg>", RKC_ERR_ENCODING, 1);
+    e_is("<svg>\xE0\x80\x80</svg>", RKC_ERR_ENCODING, 1);
+    e_is("<svg>\xC1\x81</svg>", RKC_ERR_ENCODING, 1);
+    e_is("<svg>\xE0\x81\x81</svg>", RKC_ERR_ENCODING, 1);
+    e_is("<svg>\xF0\x80\x81\x81</svg>", RKC_ERR_ENCODING, 1);
+    e_is("<svg>\xED\xA0\x80</svg>", RKC_ERR_ENCODING, 1);
+    e_is("<svg>\xF4\x90\x80\x80</svg>", RKC_ERR_ENCODING, 1);
+    e_is("<svg>12345678\xC3", RKC_ERR_ENCODING, 1);
+    e_is("\xFF\xFE<", RKC_ERR_ENCODING, 1);
+    e_is("\xFE\xFF<", RKC_ERR_ENCODING, 1);
+    e_is("<?xml version='1.0' encoding='latin1'?>\n<svg>\xC3\xA4</svg>", RKC_ERR_ENCODING, 1);
+    e_is("<?xml encoding='UTF-8'?><svg/>", RKC_ERR_XML, 1);
+    e_is("<?xml version='1.0'", RKC_ERR_END, 1);
+    e_is("\n<?xml version='1.0'?><svg/>", RKC_ERR_XML, 2);
+    e_is("<svg xmlns='http://www.w3.org/2000/svg'>\n<a:b/></svg>", RKC_ERR_PREFIX, 2);
+    e_is("<svg xmlns='http://www.w3.org/2000/svg'>\n<g a:b='1'/></svg>", RKC_ERR_PREFIX, 2);
+    e_is("<svg xmlns='http://www.w3.org/2000/svg'><g xmlns:a='x'/>\n<a:b/></svg>", RKC_ERR_PREFIX, 2);
+}
+
+fn t_allowed() {
+    e_is("<svg/>", 0, 0);
+    e_is("<?xml version='1.0' encoding='latin1'?><svg>a</svg>", 0, 0);
+    e_is("<?xml version='1.0' encoding=\"utf-8\" ?><svg>\xC3\xA4\xE2\x82\xAC\xF0\x9F\xA6\x80</svg>", 0, 0);
+    e_is("\xEF\xBB\xBF<?xml version='1.0'?><svg/>", 0, 0);
+    e_is("<svg><x:y/></svg>", 0, 0);
+    e_is("<svg a='&#x1F980;&amp;&#228;'/>", 0, 0);
+    e_is("<svg></svg \n>\n<!-- a - b --><?c d?>", 0, 0);
+    e_is("<svg><![CDATA[<&]]></svg>", 0, 0);
+    e_is("<svg>]] > ]></svg>", 0, 0);
+    e_is("<\xC3\xA4:svg xmlns:\xC3\xA4='http://www.w3.org/2000/svg'/>", 0, 0);
+    assert_eq(rkc_read(0, 0, 0, 0), 0, "no bytes, and nobody who asks why");
+    assert_eq(rkc_read(0, "<svg/>", 0 - 1, &t_err), 0, "a negative length");
+    assert_eq(rkc_err_code(&t_err), RKC_ERR_ARGS, "is an error of the caller");
+}
+
+# One control character at every place of a longer text, for it is looked at eight bytes at a time
+fn t_control() {
+    var wrong = 0;
+    for (var i = 0; i < 24; i += 1) {
+        var s = t_at_wall("<svg>0123456789012345678901234567</svg>", 39);
+        store8(s + 5 + i, 31);
+        if (rkc_read(0, s, 39, &t_err) != 0) { wrong = wrong + 1; }
+        store8(s + 5 + i, 195);
+        if (rkc_read(0, s, 39, &t_err) != 0) { wrong = wrong + 1; }
+        store8(s + 5 + i, 32);
+        var d = rkc_read(0, s, 39, &t_err);
+        if (d == 0) { wrong = wrong + 1; }
+        rkc_free(d);
+    }
+    assert_eq(wrong, 0, "a control character, and half a letter, wherever they stand");
+}
+
+# Every code has words of its own.
+fn t_names() {
+    for (var i = 0; i <= RKC_ERR_ARGS; i += 1) {
+        var n = rkc_err_name(i);
+        for (var k = 0; k < i; k += 1) { if (streq(n, rkc_err_name(k)) == 1) { assert_eq(i, k, n); } }
+        assert_eq(streq(n, rkc_err_name(99)), 0, n);
+    }
+}
+
+# Each limit from both sides
+fn t_limits() {
+    f_text = alloc(F_BIG);
+    f_len = 0;
+    f_add("<svg>");
+    f_times("<g>", RKC_MAX_DEPTH - 1);
+    f_times("</g>", RKC_MAX_DEPTH - 1);
+    f_add("</svg>");
+    assert_eq(f_error(), RKC_OK, "as deep as may be");
+    f_len = 0;
+    f_times("<svg>", RKC_MAX_DEPTH + 1);
+    assert_eq(f_error(), RKC_ERR_DEPTH, "one deeper");
+
+    f_len = 0;
+    f_add("<svg>");
+    f_times("<g/>", RKC_MAX_ELEMENTS - 1);
+    f_add("</svg>");
+    assert_eq(f_error(), RKC_OK, "as many elements as may be");
+    f_len = f_len - 6;
+    f_add("\n<g/></svg>");
+    assert_eq(f_error(), RKC_ERR_ELEMENTS, "one more");
+    assert_eq(rkc_err_line(&t_err), 2, "and where it is");
+
+    f_len = 0;
+    f_add("<svg");
+    for (var i = 0; i < RKC_MAX_ATTRS; i += 1) {
+        f_add(" a");
+        store8(f_text + f_len, 97 + i / 16);
+        store8(f_text + f_len + 1, 97 + i % 16);
+        f_len = f_len + 2;
+        f_add("=''");
+    }
+    var was = f_len;
+    f_add("/>");
+    assert_eq(f_error(), RKC_OK, "as many attributes as may be");
+    f_len = was;
+    f_add(" b=''/>");
+    assert_eq(f_error(), RKC_ERR_ATTRS, "one more");
+
+    f_len = 0;
+    f_add("<svg><path d='M0 0");
+    f_times("H1", RKC_MAX_PATH - 1);
+    was = f_len;
+    f_add("'/></svg>");
+    assert_eq(f_error(), RKC_OK, "as many points in one shape as may be");
+    f_len = was;
+    f_add("H1'/></svg>");
+    assert_eq(f_error(), RKC_ERR_PATH, "one more");
+
+    f_len = 0;
+    f_add("<svg>");
+    for (var i = 0; i < 4; i += 1) {
+        f_add("<path d='M0 0");
+        f_times("H1", RKC_MAX_POINTS / 4 - 1);
+        f_add("'/>");
+    }
+    was = f_len;
+    f_add("</svg>");
+    assert_eq(f_error(), RKC_OK, "as many points in all shapes as may be");
+    f_len = was;
+    f_add("<path d='M0 0H1'/></svg>");
+    assert_eq(f_error(), RKC_ERR_POINTS, "and no more");
+    f_len = 0;
+    f_add("<svg>\n<path stroke-dasharray='");
+    f_times("1 ", RKC_MAX_PATTERN);
+    was = f_len;
+    f_add("'/></svg>");
+    assert_eq(f_error(), RKC_OK, "a pattern with as many dashes as may be");
+    f_len = was;
+    f_add("1'/></svg>");
+    assert_eq(f_error(), RKC_ERR_POINTS, "and one more");
+    assert_eq(rkc_err_line(&t_err), 2, "in its line");
+
+    f_len = 0;
+    f_add("<svg>");
+    f_times("<g opacity='.5'><path d='M0 0H1V1z'/>", RKC_MAX_GROUPS);
+    f_add("<path d='M0 0H1V1z'/>");
+    f_times("</g>", RKC_MAX_GROUPS);
+    f_add("</svg>");
+    assert_eq(f_error(), RKC_OK, "as many layers as may be");
+    f_len = 0;
+    f_add("<svg>");
+    f_times("<g opacity='.5'><path d='M0 0H1V1z'/>", RKC_MAX_GROUPS + 1);
+    f_add("<path d='M0 0H1V1z'/>");
+    f_times("</g>", RKC_MAX_GROUPS + 1);
+    f_add("</svg>");
+    assert_eq(f_error(), RKC_ERR_GROUPS, "one more");
+    f_len = 0;
+    f_add("<svg>\n");
+    f_times("<g opacity='.5'><path d='M0 0H1V1z'/>\n", RKC_MAX_GROUPS + 1);
+    f_add("<path d='M0 0H1V1z'/>");
+    f_times("</g>", RKC_MAX_GROUPS + 1);
+    f_add("</svg>");
+    assert_eq(f_error(), RKC_ERR_GROUPS, "over as many lines");
+    assert_eq(rkc_err_line(&t_err), RKC_MAX_GROUPS + 2, "is in the line of the first one that is too deep");
+    f_len = 0;
+    f_add("<svg>\n");
+    f_times("<g opacity='.5'><path d='M0 0H1V1z'/>\n", RKC_MAX_GROUPS);
+    f_add("\n<path d='M0 0H1V1z' stroke='red' opacity='.5'/>");
+    f_times("</g>", RKC_MAX_GROUPS);
+    f_add("</svg>");
+    assert_eq(f_error(), RKC_ERR_GROUPS, "also when it is a shape's own");
+    assert_eq(rkc_err_line(&t_err), RKC_MAX_GROUPS + 3, "in its line");
+    f_len = 0;
+    f_add("<svg>");
+    f_times("<g opacity='.5'>", 100);
+    f_add("<path d='M0 0H1V1z'/>");
+    f_times("</g>", 100);
+    f_add("</svg>");
+    assert_eq(f_error(), RKC_OK, "a group with one thing in it is no layer");
+
+    memset(f_text, 32, RKC_MAX_BYTES + 1);
+    memcpy(f_text, "<svg/>", 6);
+    f_len = RKC_MAX_BYTES;
+    assert_eq(f_error(), RKC_OK, "as many bytes as may be");
+    f_len = RKC_MAX_BYTES + 1;
+    assert_eq(f_error(), RKC_ERR_BYTES, "one more");
+
+    # More declarations than one place can need, and as many one after the other
+    f_len = 0;
+    f_add("<svg><g");
+    for (var i = 0; i <= RKC_MAX_SPACES; i += 1) {
+        f_add(" xmlns:a");
+        store8(f_text + f_len, 97 + i / 16);
+        store8(f_text + f_len + 1, 97 + i % 16);
+        f_len = f_len + 2;
+        f_add("='x'");
+    }
+    f_add("/></svg>");
+    assert_eq(f_error(), RKC_ERR_ATTRS, "too many namespaces");
+    f_len = 0;
+    f_add("<svg>");
+    f_times("<g xmlns:a='x'/>", RKC_MAX_SPACES * 2);
+    f_add("</svg>");
+    assert_eq(f_error(), RKC_OK, "which are forgotten where their element ends");
+}
+
+# The own size of `<svg more/>`, by what Chromium 159 gives an <img> with it, and what of it was said
+fn s_is(more, w, h, said): i64 {
+    store8(t_text, 0);
+    t_add("<svg ");
+    t_add(X);
+    t_add(" ");
+    t_add(more);
+    t_add("/>");
+    var d = t_read(t_text);
+    if ((rkc_width(d) != w) || (rkc_height(d) != h)) {
+        assert_eq(rkc_width(d) * 100000 + rkc_height(d), w * 100000 + h, more);
+    } else {
+        assert_eq(rkc_said(d), said, more);
+    }
+    return rkc_free(d);
+}
+
+fn t_sizes() {
+    rkc_free(t_svg(""));
+    s_is("", 300, 150, 0);
+    s_is("viewBox='0 0 24 24'", 150, 150, 4);
+    s_is("viewBox='0 0 48 24'", 300, 150, 4);
+    s_is("viewBox='0 0 24 48'", 75, 150, 4);
+    s_is("viewBox='0 0 400 24'", 300, 18, 4);
+    s_is("viewBox='0 0 1000 2000'", 75, 150, 4);
+    s_is("width='40'", 40, 150, 1);
+    s_is("height='40'", 300, 40, 2);
+    s_is("width='40' height='20'", 40, 20, 3);
+    s_is("width='40' viewBox='0 0 10 20'", 40, 80, 5);
+    s_is("height='40' viewBox='0 0 10 20'", 20, 40, 6);
+    s_is("width='40' height='40' viewBox='0 0 10 20'", 40, 40, 7);
+    s_is("width='100%' height='100%'", 300, 150, 0);
+    s_is("width='100%' height='100%' viewBox='0 0 10 20'", 75, 150, 4);
+    s_is("width='40' height='100%' viewBox='0 0 10 20'", 40, 80, 5);
+    s_is("width='2.4' height='2.6'", 2, 3, 3);
+    s_is("width='2.5' height='3.5'", 3, 4, 3);
+    s_is("width='0' height='10'", 0, 10, 3);
+    s_is("width='-4' height='10'", 0, 10, 3);
+    s_is("width='4x' height='10'", 300, 10, 2);
+    s_is("width='1in' height='1cm'", 96, 38, 3);
+    s_is("width='auto' height='10' viewBox='0 0 10 20'", 5, 10, 6);
+    s_is("viewBox='0 0 0 10'", 300, 150, 0);
+    s_is("viewBox='0 0 -1 10' width='40'", 40, 150, 1);
+    s_is("viewBox='0 0 10 20' preserveAspectRatio='none'", 300, 150, 4);
+    s_is("style='width:30px;height:20px'", 300, 150, 0);
+    s_is("style='width:30px' width='7' height='9'", 7, 9, 3);
+    s_is("width='1e5' height='10'", 100000, 10, 3);
+    # An em is that of the picture itself here, and a percentage is none.
+    s_is("width='2em' height='10'", 32, 10, 3);
+    s_is("width='2em' height='2rem' font-size='5'", 10, 10, 3);
+    s_is("width='2em' height='10' font-size='200%'", 64, 10, 3);
+}
+
+# The names of what was passed over in an svg with `inner`, as one string: "name*times name*times"
+fn o_is(inner, want): i64 {
+    var d = t_svg(inner);
+    if (d == 0) { return assert_eq(rkc_err_code(&t_err), 0, inner); }
+    var got: u8[4096];
+    got[0] = 0;
+    for (var i = 0; i < rkc_passed_count(d); i += 1) {
+        var s = rkc_passed_name(d, i);
+        if (i > 0) { memcpy(&got + strlen(&got), " ", 2); }
+        memcpy(&got + strlen(&got), s, strlen(s) + 1);
+        var n = strlen(&got);
+        got[n] = 42;
+        got[n + 1] = 48 + rkc_passed_times(d, i);
+        got[n + 2] = 0;
+    }
+    var none = strlen(rkc_passed_name(d, 99)) + strlen(rkc_passed_name(d, 0 - 1)) + rkc_passed_times(d, 99);
+    assert_eq(none, 0, "no name beyond the last");
+    rkc_free(d);
+    if (streq(&got, want) == 0) { println(&got); }
+    return assert_eq(streq(&got, want), 1, inner);
+}
+
+fn t_passed() {
+    o_is("<rect width='9' height='9'/><title>a</title><desc/><metadata/><defs/><script>x</script>", "");
+    o_is("<text>a</text><image/><text/>", "text*2 image*1");
+    o_is("<use/><foreignObject/>", "use*1 foreignObject*1");
+    o_is("<blorb/>", "");
+    o_is("<defs><text/><use/></defs><symbol><image/></symbol>", "");
+    o_is("<g display='none'><text/></g><text display='none'/>", "");
+    o_is("<style/><style> </style>", "");
+    o_is("<style>a{}</style>", "style*1");
+    o_is("<defs><style><![CDATA[a{}]]></style></defs>", "style*1");
+    # A gradient is missing when something that is painted names it, and not by being there.
+    o_is("<linearGradient id='a'/><rect width='9' height='9'/>", "");
+    o_is("<rect width='9' height='9' fill='url(#a)'/>", "");
+    o_is("<linearGradient id='a'/><rect width='9' height='9' fill='url(#a)'/>", "linearGradient*1");
+    o_is("<rect width='9' height='9' fill='url(#a)'/><defs><radialGradient id='a'/></defs>", "radialGradient*1");
+    o_is("<pattern id='a'/><g fill='url(\"#a\")'><rect width='9' height='9'/></g>", "pattern*1");
+    o_is("<pattern id='a'/><g fill='url(#a)'><rect width='9' height='9' fill='red'/></g>", "");
+    o_is("<pattern id='a'/><g stroke='url(#a) red'><rect width='9' height='9'/></g>", "pattern*1");
+    o_is("<pattern id='a'/><rect visibility='hidden' width='9' height='9' fill='url(#a)'/>", "");
+    o_is("<clipPath id='a'/><mask id='b'/><filter id='c'/><g clip-path='url(#a)' mask='url(#b)' "
+      + "style='filter:url(#c)'/>",
+      "clipPath*1 mask*1 filter*1");
+    o_is("<clipPath id='a'/><g clip-path='none'/><g clip-path='url(#b)'/><g clip-path='url(x.svg#a)'/>", "");
+    o_is("<marker id='a'/><path d='M0 0H9' marker-end='url(#a)'/>", "marker*1");
+    o_is("<g style='mix-blend-mode:multiply'/><g style='mix-blend-mode:normal'/>", "mix-blend-mode*1");
+    o_is("<g style='filter:blur(2px)'/><g style='clip-path:circle(3px)'/>", "filter*1 clip-path*1");
+    o_is("<g transform='scale(2)' transform-origin='5 5'/><g transform-origin='5 5'/>", "transform-origin*1");
+    o_is("<g style='rotate:30deg'/><g rotate='3'/>", "rotate*1");
+    o_is("<g fill='var(--a)'/><g style='fill:oklch(1 2 3)'/><g fill='rgb(1)'/><g fill='blorb'/>", "var()*1 oklch()*1");
+    o_is("<rect width='calc(1px + 2px)' height='9'/>", "calc()*1");
+    o_is("<g style='transform:translate3d(1px,2px,0)'/><g style='transform:translate(1)'/>", "translate3d()*1");
+    o_is("<g fill='context-fill'/><g fill-opacity='context-fill-opacity'/>", "context-fill*1");
+    o_is("<rect width='9' height='9'><animate/></rect><g><set/></g><defs><animate/></defs>", "animate*1 set*1");
+    o_is("<svg transform='rotate(5)' width='9' height='9'/><svg width='9' height='9'/>", "overflow*1");
+    o_is("<svg transform='rotate(90)' width='9' height='9'/><svg transform='rotate(180)' width='9' height='9'/>", "");
+    # Units that a browser knows, and one that nobody does
+    o_is("<rect width='50vw' height='3ch'/>", "vw*1 ch*1");
+    o_is("<path d='M0 0H9' stroke='red' stroke-width='30vh' stroke-dasharray='1vmin 2'/>", "vh*1 vmin*1");
+    o_is("<rect width='5vx' height='3'/><rect width='5' height='vw'/>", "");
+    o_is("<rect style='width:5dvw;height:2lh;x:1px'/>", "dvw*1 lh*1");
+    # Functions in others, those that are here, and an unknown one where it may be a new one
+    o_is("<g style='transform:rotate(calc(10deg))'/><g style='transform:translate(var(--a),3px)'/>",
+      "calc()*1 var()*1");
+    o_is("<g style='transform:translate(1px 2px)'/><g style='transform:scale(2) blorb(1)'/>", "");
+    o_is("<g style='transform:rotateX(10deg) scale(2)'/><g fill='url(var)'/>", "rotateX()*1");
+    o_is("<g fill='#fff icc-color(a)'/><g fill='blorb(1)'/>", "blorb()*1");
+    o_is("<g style='mask-image:url(a)'/><g style='mask-image:none'/><g mask-image='url(a)'/>", "mask-image*1");
+    o_is("<g style='all:initial'/><g style='all:unset'/><g all='initial'/>", "all*2");
+    o_is("<g style='fill:\\72 ed;stroke:\\62 lue'/><g fill='a\\b'/>", "\\*1");
+    o_is("<g fill='windowtext'/><g fill='ButtonFace'/>", "");
+    o_is("<g fill='url(a) calc(1)'/>", "");
+    o_is("<g style='background:url(a);border:1px;padding:1px'/>", "");
+    o_is("<g style='border:1px;padding:3px;background:red'/>", "");
+}
+
+# What the outermost <svg> asks for as a box of a web page
+fn b_is(style, want): i64 {
+    store8(t_text, 0);
+    t_add("<svg style='");
+    t_add(style);
+    t_add("'/>");
+    var d = t_read(t_text);
+    var got = "";
+    if (rkc_passed_count(d) > 0) { got = rkc_passed_name(d, 0); }
+    assert_eq(streq(got, want) && (rkc_passed_count(d) == (strlen(want) > 0)), 1, style);
+    return rkc_free(d);
+}
+
+fn t_box() {
+    rkc_free(t_svg(""));
+    b_is("border:4px solid red", "border");
+    b_is("border:0", "");
+    b_is("border:0px solid red", "");
+    b_is("border:none", "");
+    b_is("padding:8px", "padding");
+    b_is("padding:0 0", "");
+    b_is("background:red", "");
+    b_is("background:none", "");
+    b_is("background-color:transparent", "");
+    b_is("background:#fff no-repeat center / 10px 50%", "");
+    b_is("background:url(a.png)", "background");
+    b_is("background:red url(a.png)", "background");
+    b_is("background:linear-gradient(red, blue)", "background");
+    b_is("background:-webkit-linear-gradient(red, blue)", "background");
+    b_is("background:var(--a)", "var()");
+    b_is("background:blorb", "");
+    b_is("border:4px solid red;border:none", "");
+}
+
+# More names than are kept, and one that is too long
+fn t_many_names() {
+    store8(t_text, 0);
+    t_add("<svg>");
+    for (var i = 0; i < 105; i += 1) {
+        t_add("<g fill='f");
+        var n = strlen(t_text);
+        store8(t_text + n, 48 + i / 100);
+        store8(t_text + n + 1, 48 + i / 10 % 10);
+        store8(t_text + n + 2, 48 + i % 10);
+        store8(t_text + n + 3, 0);
+        t_add("()'/>");
+    }
+    t_add("<g fill='f007()'/></svg>");
+    var d = t_read(t_text);
+    assert_eq(rkc_passed_count(d), RKC_MAX_NAMES + 1, "a hundred names, and one for all others");
+    assert_eq(streq(rkc_passed_name(d, 99), "f099()"), 1, "the last of them");
+    assert_eq(streq(rkc_passed_name(d, 100), "..."), 1, "which is three dots");
+    assert_eq(rkc_passed_times(d, 100), 6, "and was met for each of the others");
+    assert_eq(rkc_passed_times(d, 7), 1, "one that is there is not counted any more then");
+    rkc_free(d);
+    d = t_svg("<g fill='a23456789b123456789c123456789d123456789e123456789f123456789g123()'/>");
+    assert_eq(streq(rkc_passed_name(d, 0), "a23456789b123456789c123456789d123456789e123456789f123456789()"), 0,
+      "a name");
+    assert_eq(strlen(rkc_passed_name(d, 0)), 62, "is cut after sixty letters");
+    rkc_free(d);
+}
+
+fn main() {
+    t_begin();
+    t_errors();
+    t_allowed();
+    t_control();
+    t_names();
+    t_sizes();
+    t_passed();
+    t_box();
+    t_many_names();
+    t_limits();
+    return t_end();
+}
+var ec = main();
+sys_exit_group(ec);

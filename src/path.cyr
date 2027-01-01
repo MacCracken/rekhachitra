@@ -1,0 +1,380 @@
+# path.cyr — shapes as outlines: path data, lists of points, rectangles, circles and ellipses. An outline is a list of
+# verbs, a byte each, and one of points, two f64 each, in the units of the file.
+#
+# Arcs become cubic curves here (ADR 002), one for every eighth of a turn at most: such a curve is within four
+# millionths of the radius.
+
+enum RkcVerb { RKC_MOVE = 0; RKC_LINE = 1; RKC_QUAD = 2; RKC_CUBIC = 3; RKC_CLOSE = 4; }
+
+# An outline that is being made, at the end of a document's lists
+enum RkcBuild {
+    RKC_B_ALLOC = 0;
+    RKC_B_VERBS = 8;           # RkcList
+    RKC_B_POINTS = 32;         # RkcList
+    RKC_B_N = 56;              # points of this outline
+    RKC_B_ERR = 64;            # an RkcErr
+    RKC_B_X = 72;              # where the pen is
+    RKC_B_Y = 80;
+    RKC_B_FROM_X = 88;         # where the part began
+    RKC_B_FROM_Y = 96;
+    RKC_B_OPEN = 104;          # 1: a part has begun
+    RKC_B_BOX = 112;           # x0 y0 x1 y1 of all points
+    RKC_B_SIZE = 144;
+}
+
+fn _rkc_b_begin(b): i64 {
+    store64(b + RKC_B_N, 0);
+    store64(b + RKC_B_OPEN, 0);
+    store64(b + RKC_B_X, 0);
+    store64(b + RKC_B_Y, 0);
+    store64(b + RKC_B_FROM_X, 0);
+    store64(b + RKC_B_FROM_Y, 0);
+    return 0;
+}
+
+# The verb, and the points that will follow it
+fn _rkc_b_verb(b, verb, n): i64 {
+    if (load64(b + RKC_B_ERR) != RKC_OK) { return 0; }
+    var have = load64(b + RKC_B_N);
+    if (have + n > RKC_MAX_PATH) { store64(b + RKC_B_ERR, RKC_ERR_PATH); return 0; }
+    if (load64(b + RKC_B_POINTS + RKC_L_USED) / 16 + n > RKC_MAX_POINTS) {
+        store64(b + RKC_B_ERR, RKC_ERR_POINTS);
+        return 0;
+    }
+    var v = _rkc_room(load64(b + RKC_B_ALLOC), b + RKC_B_VERBS, 1);
+    if (v != 0) { if (_rkc_room(load64(b + RKC_B_ALLOC), b + RKC_B_POINTS, 48) == 0) { v = 0; } }
+    if (v == 0) { store64(b + RKC_B_ERR, RKC_ERR_MEMORY); return 0; }
+    store8(v, verb);
+    store64(b + RKC_B_VERBS + RKC_L_USED, load64(b + RKC_B_VERBS + RKC_L_USED) + 1);
+    return 1;
+}
+
+fn _rkc_b_point(b, x: f64, y: f64): i64 {
+    var l = b + RKC_B_POINTS;
+    var p = load64(l + RKC_L_AT) + load64(l + RKC_L_USED);
+    store64(p, x);
+    store64(p + 8, y);
+    store64(l + RKC_L_USED, load64(l + RKC_L_USED) + 16);
+    var n = load64(b + RKC_B_N);
+    var box: *f64 = _rkc_floats(b + RKC_B_BOX);
+    if (n == 0) {
+        box[0] = x;
+        box[1] = y;
+        box[2] = x;
+        box[3] = y;
+    } else {
+        if (x < box[0]) { box[0] = x; }
+        if (x > box[2]) { box[2] = x; }
+        if (y < box[1]) { box[1] = y; }
+        if (y > box[3]) { box[3] = y; }
+    }
+    store64(b + RKC_B_N, n + 1);
+    store64(b + RKC_B_X, x);
+    store64(b + RKC_B_Y, y);
+    return 0;
+}
+
+fn _rkc_b_move(b, x: f64, y: f64): i64 {
+    if (_rkc_b_verb(b, RKC_MOVE, 1) == 0) { return 0; }
+    _rkc_b_point(b, x, y);
+    store64(b + RKC_B_FROM_X, x);
+    store64(b + RKC_B_FROM_Y, y);
+    store64(b + RKC_B_OPEN, 1);
+    return 0;
+}
+
+# After a close the next part begins where the last one did.
+fn _rkc_b_opened(b): i64 {
+    if (load64(b + RKC_B_OPEN) == 1) { return 0; }
+    return _rkc_b_move(b, load64(b + RKC_B_X), load64(b + RKC_B_Y));
+}
+
+fn _rkc_b_line(b, x: f64, y: f64): i64 {
+    _rkc_b_opened(b);
+    if (_rkc_b_verb(b, RKC_LINE, 1) == 1) { _rkc_b_point(b, x, y); }
+    return 0;
+}
+
+fn _rkc_b_quad(b, cx: f64, cy: f64, x: f64, y: f64): i64 {
+    _rkc_b_opened(b);
+    if (_rkc_b_verb(b, RKC_QUAD, 2) == 1) {
+        _rkc_b_point(b, cx, cy);
+        _rkc_b_point(b, x, y);
+    }
+    return 0;
+}
+
+fn _rkc_b_cubic(b, ax: f64, ay: f64, bx: f64, by: f64, x: f64, y: f64): i64 {
+    _rkc_b_opened(b);
+    if (_rkc_b_verb(b, RKC_CUBIC, 3) == 1) {
+        _rkc_b_point(b, ax, ay);
+        _rkc_b_point(b, bx, by);
+        _rkc_b_point(b, x, y);
+    }
+    return 0;
+}
+
+fn _rkc_b_close(b): i64 {
+    if (load64(b + RKC_B_OPEN) == 0) { return 0; }
+    _rkc_b_verb(b, RKC_CLOSE, 0);
+    store64(b + RKC_B_X, load64(b + RKC_B_FROM_X));
+    store64(b + RKC_B_Y, load64(b + RKC_B_FROM_Y));
+    store64(b + RKC_B_OPEN, 0);
+    return 0;
+}
+
+# The arc on the circle of radius 1 from (ux, uy) to (vx, vy), against the clock when `way` is -1, as cubic curves
+# through `m`. `small` says that it is half a turn at most, for where the two ends are as good as the same.
+#
+# No angle is asked for: an eighth is turned as long as more than one is left, and what is left is measured by the
+# chord. It needs square roots alone, and those are the same everywhere.
+fn _rkc_b_turn(b, m: *f64, ux: f64, uy: f64, vx: f64, vy: f64, way: f64, small, last_x: f64, last_y: f64): i64 {
+    const HALF = 0.7071067811865476;
+    var k = 0;
+    var x: f64 = ux;
+    var y: f64 = uy;
+    loop {
+        var cross: f64 = (x * vy - y * vx) * way;
+        var dot: f64 = x * vx + y * vy;
+        var end = k == 8;
+        if (dot >= HALF - 0.000000001) {
+            if (k == 0) { end = small; } elif (cross >= -0.000000001) { end = 1; }
+        }
+        var nx: f64 = vx;
+        var ny: f64 = vy;
+        if (end == 0) {
+            nx = (x - y * way) * HALF;
+            ny = (y + x * way) * HALF;
+        }
+        # A curve over the angle t has its handles at 4/3 tan(t/4): half the chord is sin(t/2).
+        var hx: f64 = nx - x;
+        var hy: f64 = ny - y;
+        var s: f64 = f64_sqrt(hx * hx + hy * hy) * 0.5;
+        var c: f64 = f64_sqrt(1.0 - s * s);
+        var h: f64 = s / (1.0 + c) * 1.3333333333333333 * way;
+        var ax: f64 = x - y * h;
+        var ay: f64 = y + x * h;
+        var bx: f64 = nx + ny * h;
+        var by: f64 = ny - nx * h;
+        var ex: f64 = m[0] * nx + m[2] * ny + m[4];
+        var ey: f64 = m[1] * nx + m[3] * ny + m[5];
+        if (end == 1) { ex = last_x; ey = last_y; }
+        _rkc_b_cubic(b, m[0] * ax + m[2] * ay + m[4], m[1] * ax + m[3] * ay + m[5], m[0] * bx + m[2] * by + m[4],
+          m[1] * bx + m[3] * by + m[5], ex, ey);
+        if (end == 1) { return 0; }
+        x = nx;
+        y = ny;
+        k = k + 1;
+    }
+    return 0;
+}
+
+# The command A: from the pen to (x, y) on an ellipse of radii rx and ry that is turned by `turn` degrees. By the
+# appendix of SVG 2 on arcs: radii that are too small grow, one of 0 makes a line, a negative one counts without its
+# sign.
+fn _rkc_b_arc(b, rx: f64, ry: f64, turn: f64, large, sweep, x: f64, y: f64): i64 {
+    var px: f64 = load64(b + RKC_B_X);
+    var py: f64 = load64(b + RKC_B_Y);
+    if (rx < 0.0) { rx = -rx; }
+    if (ry < 0.0) { ry = -ry; }
+    if ((px == x) && (py == y)) { return 0; }
+    if ((rx == 0.0) || (ry == 0.0)) { return _rkc_b_line(b, x, y); }
+    var s, c = _rkc_turn(turn);
+    # The middle of the chord, in the ellipse's own axes and units
+    var hx: f64 = (px - x) * 0.5;
+    var hy: f64 = (py - y) * 0.5;
+    var ux: f64 = (c * hx + s * hy) / rx;
+    var uy: f64 = (c * hy - s * hx) / ry;
+    var d: f64 = ux * ux + uy * uy;
+    var k: f64 = 0.0;
+    if (d > 1.0) {
+        var g: f64 = f64_sqrt(d);
+        rx = rx * g;
+        ry = ry * g;
+        ux = ux / g;
+        uy = uy / g;
+    } elif (d > 0.0) {
+        k = f64_sqrt((1.0 - d) / d);
+    } else {
+        # The chord is nothing beside the radii.
+        return _rkc_b_line(b, x, y);
+    }
+    if (large == sweep) { k = -k; }
+    # The centre, on that circle of radius 1, and the two ends as seen from it
+    var ox: f64 = k * uy;
+    var oy: f64 = -k * ux;
+    var m: f64[6];
+    _rkc_m_set(&m, c * rx, s * rx, -s * ry, c * ry, 0.0, 0.0);
+    m[4] = (px + x) * 0.5 + m[0] * ox + m[2] * oy;
+    m[5] = (py + y) * 0.5 + m[1] * ox + m[3] * oy;
+    var way: f64 = -1.0;
+    if (sweep == 1) { way = 1.0; }
+    if (_rkc_m_ok(&m) == 0) { return _rkc_b_line(b, x, y); }
+    return _rkc_b_turn(b, &m, ux - ox, uy - oy, -ux - ox, -uy - oy, way, large == 0, x, y);
+}
+
+# A full ellipse, from its right end on and with the clock
+fn _rkc_b_ellipse(b, cx: f64, cy: f64, rx: f64, ry: f64): i64 {
+    var m: f64[6];
+    _rkc_m_set(&m, rx, 0.0, 0.0, ry, cx, cy);
+    _rkc_b_move(b, cx + rx, cy);
+    _rkc_b_turn(b, &m, 1.0, 0.0, -1.0, 0.0, 1.0, 1, cx - rx, cy);
+    _rkc_b_turn(b, &m, -1.0, 0.0, 1.0, 0.0, 1.0, 1, cx + rx, cy);
+    return _rkc_b_close(b);
+}
+
+fn _rkc_b_corner(b, cx: f64, cy: f64, rx: f64, ry: f64, ux: f64, uy: f64, x: f64, y: f64): i64 {
+    var m: f64[6];
+    _rkc_m_set(&m, rx, 0.0, 0.0, ry, cx, cy);
+    return _rkc_b_turn(b, &m, ux, uy, -uy, ux, 1.0, 1, x, y);
+}
+
+fn _rkc_b_rect(b, x: f64, y: f64, w: f64, h: f64, rx: f64, ry: f64): i64 {
+    var r: f64 = x + w;
+    var e: f64 = y + h;
+    if ((rx <= 0.0) || (ry <= 0.0)) {
+        _rkc_b_move(b, x, y);
+        _rkc_b_line(b, r, y);
+        _rkc_b_line(b, r, e);
+        _rkc_b_line(b, x, e);
+        return _rkc_b_close(b);
+    }
+    if (rx > w * 0.5) { rx = w * 0.5; }
+    if (ry > h * 0.5) { ry = h * 0.5; }
+    _rkc_b_move(b, x + rx, y);
+    _rkc_b_line(b, r - rx, y);
+    _rkc_b_corner(b, r - rx, y + ry, rx, ry, 0.0, -1.0, r, y + ry);
+    _rkc_b_line(b, r, e - ry);
+    _rkc_b_corner(b, r - rx, e - ry, rx, ry, 1.0, 0.0, r - rx, e);
+    _rkc_b_line(b, x + rx, e);
+    _rkc_b_corner(b, x + rx, e - ry, rx, ry, 0.0, 1.0, x, e - ry);
+    _rkc_b_line(b, x, y + ry);
+    _rkc_b_corner(b, x + rx, y + ry, rx, ry, -1.0, 0.0, x + rx, y);
+    return _rkc_b_close(b);
+}
+
+# `points`: pairs of numbers. Up to the first fault; a number without its second is one. Answers how many points.
+fn _rkc_b_points(b, p, end): i64 {
+    var n = 0;
+    p = _rkc_skip(p, end);
+    while (p < end) {
+        var q, x = _rkc_number(p, end);
+        if (q == 0) { break; }
+        var r, y = _rkc_number(_rkc_gap(q, end), end);
+        if (r == 0) { break; }
+        if (n == 0) { _rkc_b_move(b, x, y); } else { _rkc_b_line(b, x, y); }
+        if (load64(b + RKC_B_ERR) != RKC_OK) { break; }
+        n = n + 1;
+        p = _rkc_gap(r, end);
+    }
+    return n;
+}
+
+# How many numbers the command `c`, a small letter, takes at a time. -1: it is none.
+fn _rkc_path_takes(c): i64 {
+    if ((c == 109) || (c == 108) || (c == 116)) { return 2; }
+    if ((c == 104) || (c == 118)) { return 1; }
+    if (c == 99) { return 6; }
+    if ((c == 115) || (c == 113)) { return 4; }
+    if (c == 97) { return 7; }
+    if (c == 122) { return 0; }
+    return 0 - 1;
+}
+
+# Path data. What stands before the first fault is drawn, by SVG 2. Answers 1 when there was none.
+fn _rkc_b_path(b, p, end): i64 {
+    var v: f64[7];
+    var cmd = 0;
+    var last = 0;              # the small letter before this one, for S and T
+    var hx: f64 = 0.0;         # the last handle of that curve
+    var hy: f64 = 0.0;
+    var moved = 0;
+    loop {
+        p = _rkc_skip(p, end);
+        if (p >= end) { return 1; }
+        var c = load8(p);
+        var l = c | 32;
+        if ((l >= 97) && (l <= 122)) {
+            cmd = c;
+            p = _rkc_skip(p + 1, end);
+        } elif (cmd == 109) {
+            cmd = 108;
+        } elif (cmd == 77) {
+            cmd = 76;
+        } elif ((cmd | 32) == 122) {
+            return 0;
+        }
+        l = cmd | 32;
+        var need = _rkc_path_takes(l);
+        if ((need < 0) || (cmd == 0) || ((moved == 0) && (l != 109))) { return 0; }
+        for (var i = 0; i < need; i += 1) {
+            if (i > 0) { p = _rkc_gap(p, end); }
+            if ((l == 97) && ((i == 3) || (i == 4))) {
+                # A flag is one digit, and nothing need stand after it.
+                if (p >= end) { return 0; }
+                var flag = load8(p) - 48;
+                if ((flag != 0) && (flag != 1)) { return 0; }
+                v[i] = f64_from(flag);
+                p = p + 1;
+                continue;
+            }
+            var q, a = _rkc_number(p, end);
+            if (q == 0) { return 0; }
+            v[i] = a;
+            p = q;
+        }
+        var x: f64 = load64(b + RKC_B_X);
+        var y: f64 = load64(b + RKC_B_Y);
+        if (cmd >= 97) {
+            if (l == 118) {
+                v[0] = v[0] + y;
+            } elif (l == 104) {
+                v[0] = v[0] + x;
+            } elif (l == 97) {
+                v[5] = v[5] + x;
+                v[6] = v[6] + y;
+            } else {
+                for (var i = 0; i < need; i += 2) {
+                    v[i] = v[i] + x;
+                    v[i + 1] = v[i + 1] + y;
+                }
+            }
+        }
+        if (l == 109) {
+            _rkc_b_move(b, v[0], v[1]);
+            moved = 1;
+        } elif (l == 108) {
+            _rkc_b_line(b, v[0], v[1]);
+        } elif (l == 104) {
+            _rkc_b_line(b, v[0], y);
+        } elif (l == 118) {
+            _rkc_b_line(b, x, v[0]);
+        } elif (l == 99) {
+            _rkc_b_cubic(b, v[0], v[1], v[2], v[3], v[4], v[5]);
+            hx = v[2];
+            hy = v[3];
+        } elif (l == 115) {
+            if ((last != 99) && (last != 115)) { hx = x; hy = y; }
+            _rkc_b_cubic(b, x * 2.0 - hx, y * 2.0 - hy, v[0], v[1], v[2], v[3]);
+            hx = v[0];
+            hy = v[1];
+        } elif (l == 113) {
+            _rkc_b_quad(b, v[0], v[1], v[2], v[3]);
+            hx = v[0];
+            hy = v[1];
+        } elif (l == 116) {
+            if ((last != 113) && (last != 116)) { hx = x; hy = y; }
+            hx = x * 2.0 - hx;
+            hy = y * 2.0 - hy;
+            _rkc_b_quad(b, hx, hy, v[0], v[1]);
+        } elif (l == 97) {
+            _rkc_b_arc(b, v[0], v[1], v[2], v[3] == 1.0, v[4] == 1.0, v[5], v[6]);
+        } else {
+            _rkc_b_close(b);
+        }
+        if (load64(b + RKC_B_ERR) != RKC_OK) { return 0; }
+        last = l;
+        if (need > 0) { p = _rkc_gap(p, end); }
+    }
+    return 0;
+}

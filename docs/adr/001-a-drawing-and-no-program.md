@@ -16,7 +16,8 @@ to other files, and the declarations of XML, with which a file of a few hundred 
 - **It asks for nothing outside the bytes it was given.** No address is fetched and no file opened, for a picture, a font, a style sheet or
   a `<use>` of another file. It names what was asked for, and the program decides.
 - **Nothing that a DOCTYPE declares is read.** The five entities of XML and those by number count. Any other is an error.
-- **Every depth, count and size has a limit**, and what passes one is refused with a reason, before memory is asked for.
+- **Every depth, count and size has a limit**, and what passes one is refused with a reason. What a file has is counted before memory is
+  asked for it. A draw is counted while it goes on, its work and its memory, and ends with an error when it has had what it may.
 - **sadish draws.** This library turns a file into paths, colours and the order they come in, and has no second way to fill a shape.
 
 ## Consequences

@@ -1,0 +1,265 @@
+# rekhachitra.fcyr — files that nobody wrote: good ones with words put in, bytes changed, pieces cut out and doubled.
+# Whatever it is, reading and drawing it comes to an end, touches no byte beside the file or the surface, leaves no
+# memory behind, and says why when it refuses.
+#
+#   cyrius fuzz tests/rekhachitra.fcyr                      a few seconds
+#   cyrius build --bounds tests/rekhachitra.fcyr build/fuzz; build/fuzz ROUNDS SEED
+#   build/fuzz 1 SEED show                                  the file that came from a seed it has named
+#
+# The file ends where a page begins that may not be touched. The surface lies between two of them, at the one end or at
+# the other. Every block of memory has a mark behind it, and in every other round each request of a draw has its own.
+include "lib/args.cyr"
+include "tests/help.cyr"
+
+var z_seed = 1;
+fn z_dice(n): i64 {
+    z_seed = z_seed * 6364136223846793005 + 1442695040888963407;
+    return (z_seed >> 33) % n;
+}
+
+var z_files: i64[32];
+var z_files_n = 0;
+var z_words: i64[300];
+var z_words_n = 0;
+fn z_file(s): i64 { z_files[z_files_n] = s; z_files_n = z_files_n + 1; return 0; }
+
+# The words of a list with a blank between them
+fn z_add(list): i64 {
+    while (load8(list) != 0) {
+        var n = 0;
+        while ((load8(list + n) != 32) && (load8(list + n) != 0)) { n = n + 1; }
+        var w = alloc(n + 1);
+        memcpy(w, list, n);
+        store8(w + n, 0);
+        z_words[z_words_n] = w;
+        z_words_n = z_words_n + 1;
+        list = list + n;
+        if (load8(list) == 32) { list = list + 1; }
+    }
+    return 0;
+}
+
+var z_attrs = 0;               # where the words begin that are attributes, and those that stand in values
+var z_values = 0;
+
+# A place at or after `at` in text[0..n) that lies in the value of an attribute (`want` 1), or where an attribute may
+# begin (2): after the blank behind another value. 0 when there is none.
+fn z_place(text, n, at, want): i64 {
+    var tag = 0;
+    var quote = 0;
+    for (var i = 0; i < n; i += 1) {
+        var c = load8(text + i);
+        if (quote != 0) {
+            if ((want == 1) && (i >= at)) { return i; }
+            if (c == quote) { quote = 0; if ((want == 2) && (i >= at)) { return i + 1; } }
+        } elif (tag == 1) {
+            if ((c == 39) || (c == 34)) { quote = c; }
+            if (c == 62) { tag = 0; }
+        } elif ((c == 60) && (i + 1 < n)) {
+            if ((load8(text + i + 1) != 33) && (load8(text + i + 1) != 63)) { tag = 1; }
+        }
+    }
+    return 0;
+}
+
+fn z_int(s): i64 {
+    var v = 0;
+    var neg = load8(s) == 45;
+    s = s + neg;
+    while (_rkc_digit(load8(s)) == 1) { v = v * 10 + load8(s) - 48; s = s + 1; }
+    if (neg == 1) { return 0 - v; }
+    return v;
+}
+
+fn z_setup(): i64 {
+    z_file("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='currentColor' "
+      + "stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><circle cx='12' cy='12' r='10'/>"
+      + "<path d='M12 6v6l4 2'/><polyline points='3 6 5 6 21 6'/><line x1='1' y1='2' x2='22' y2='20'/></svg>");
+    z_file("<svg viewBox='0 0 16 16'><path fill-rule='evenodd' d='M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 "
+      + "7.59.4.07"
+      + ".55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13z'/></svg>");
+    z_file("<?xml version='1.0' encoding='UTF-8'?><!DOCTYPE svg PUBLIC '-//W3C//DTD SVG 1.1//EN' 'x'><svg width='64' "
+      + "height='48'><g transform='translate(10,20) rotate(30 5 5) scale(1.5,-1)' opacity='.5'><rect x='1' y='2' "
+      + "width='30' height='20' rx='4' stroke='red' stroke-dasharray='4 2 1' stroke-dashoffset='3'/><ellipse cx='9' "
+      + "cy='9' rx='8' ry='4' fill='#123456'/></g></svg>");
+    z_file("<svg viewBox='-5 -5 110 110' preserveAspectRatio='xMinYMax slice'><style>a{}</style><defs>"
+      + "<linearGradient id='g'><stop/></linearGradient></defs><g fill='url(#g) blue' style='stroke:rgb(1,2,3);"
+      + "stroke-width:3px;opacity:.7'><path d='M10 80Q52.5 10 95 80T180 80A25 15 30 0 1 50 25a5 5 0 01.5.5z'/></g>"
+      + "<svg x='10' y='10' width='50%' height='50%' viewBox='0 0 9 9'><circle r='5'/></svg></svg>");
+    z_file("<a:svg xmlns:a='http://www.w3.org/2000/svg' xmlns='http://x' width='3cm' height='2in'><a:g a='&lt;&#65;'>"
+      + "<b/><a:path d='m1 1 2 2s3 3 4 4t5 5h6v7c8 8 9 9 1 1' stroke='hsl(20,30%,40%)' stroke-miterlimit='2'/></a:g>"
+      + "<![CDATA[<&]]><!-- a --><?b c?></a:svg>");
+    z_file("<svg viewBox='0 0 9 9' transform='rotate(10)'><switch><g requiredExtensions='x'/><g systemLanguage='en'>"
+      + "<rect width='9' height='9' vector-effect='non-scaling-stroke' stroke='#abc' paint-order='stroke' "
+      + "shape-rendering='crispEdges'/></g></switch><g opacity='.3'><g opacity='.3'><path d='M0 0H9V9z'/>"
+      + "<path d='M9 9H0V0z'/></g><path d='M0 5H9'/></g><use/><text>x</text></svg>");
+    z_file("<svg width='100%' style='background:#123;font-size:5px' stroke='red' stroke-width='5%'><rect "
+      + "x='1em' width='50%' "
+      + "height='2ex' stroke-dasharray='3% 1em' pathLength='9'/><path fill-rule='evenodd' d='M1 1L30 2 2 30 20 "
+      + "0z M5 5H9V9z' "
+      + "style='transform:translate(2%, 3px) skew(3deg)'/><circle cx='50%' cy='9' r='9' "
+      + "shape-rendering='crispEdges'/></svg>");
+    z_add("<svg <g <path <rect <circle <ellipse <line <polyline <polygon <switch <a <defs <style <text <use </g> "
+      + "</svg> /> > "
+      + "< </ <!-- --> <![CDATA[ ]]> <?x ?> &amp; &#x41; &#0; &x; & ' \" = <g> <g><g><g><g><g><g><g><g> "
+      + "xmlns='x' xmlns:a='x' "
+      + "a:b='1' id='g' d='M0 points='0 viewBox='0 preserveAspectRatio='xMidYMid \xFF \x01");
+    z_attrs = z_words_n;
+    z_add("width='100%' height='1e9' rx='auto' r='5' x='-1e9' transform='scale(1e9)' transform='rotate(45)' "
+      + "transform='matrix(0,0,0,0,0,0)' transform='skewX(90)' opacity='.5' fill='none' fill='red' stroke='red' "
+      + "stroke-width='100' stroke-width='1e-9' stroke-dasharray='.001' stroke-dasharray='1e9,1' "
+      + "stroke-dasharray='0,1' "
+      + "stroke-dashoffset='-1e30' stroke-linejoin='miter' stroke-linejoin='round' stroke-linecap='square' "
+      + "stroke-miterlimit='1e9' fill-rule='evenodd' display='none' visibility='hidden' style='fill:var(--a);' "
+      + "vector-effect='non-scaling-stroke' systemLanguage='de' preserveAspectRatio='none' overflow='visible' "
+      + "shape-rendering='crispEdges' pathLength='1' pathLength='0' pathLength='1e-9' font-size='1e9' font-size='50%' "
+      + "stroke-width='50%' stroke-dasharray='1%,1em' style='background:red;' style='transform:scale(2);' "
+      + "style='font:5px/2x;' style='all:unset;' ");
+    z_values = z_words_n;
+    z_add("M L H V C S Q T A Z m l h v c s q t a z 0 1 -1 1e9 -1e9 1e38 -1e38 1e-38 1e400 .5 -.5.5 1e 1. - + , ,, "
+      + "00 01 "
+      + "180 360 89.999999 0.000001 16383 16384 65536 2147483648 9223372036854775808 99999999999999999999999 "
+      + "NaN % px "
+      + "em ( ) ; : # #fff #ffff rgb( url( url(#g) none inherit currentColor 25% \t \n \xC3\xA4");
+    return 0;
+}
+
+fn main() {
+    t_begin();
+    args_init();
+    var rounds = 3000;
+    if (argc() > 1) { rounds = z_int(argv(1)); }
+    if (argc() > 2) { z_seed = z_int(argv(2)); }
+    z_setup();
+    # The pixels of a surface between two walls: 512 x 512 x 4 bytes at most
+    const ROOM = 1048576;
+    var room = cyr_mmap(0, ROOM + 131072, 3, 34, 0 - 1, 0) + 65536;
+    cyr_mprotect(room - 65536, 65536, 0);
+    cyr_mprotect(room + ROOM, 65536, 0);
+    var text = alloc(200000);
+    var drawn = 0;
+    var refused = 0;
+    var slow = 0;
+    for (var round = 0; round < rounds; round += 1) {
+        var began = z_seed;
+        var s = z_files[z_dice(z_files_n)];
+        var n = strlen(s);
+        memcpy(text, s, n);
+        var k = z_dice(z_dice(30) + 1);
+        # Three of four stay well-formed: words only where they may stand.
+        var careful = z_dice(4) > 0;
+        while (k > 0) {
+            k = k - 1;
+            var at = z_dice(n + 1);
+            var what = z_dice(8);
+            var from = 0;
+            var to = z_words_n;
+            if (careful == 1) {
+                what = 0;
+                if (z_dice(4) == 0) {
+                    at = z_place(text, n, at, 2);
+                    from = z_attrs;
+                    to = z_values;
+                } else {
+                    at = z_place(text, n, at, 1);
+                    from = z_values;
+                }
+                if (at == 0) { continue; }
+            }
+            if (what < 4) {
+                var w = z_words[from + z_dice(to - from)];
+                var wn = strlen(w);
+                var times = 1;
+                if (z_dice(20) == 0) { times = z_dice(200); }
+                # Between blanks, or into the middle of something
+                var gap = (z_dice(3) > 0) || (to == z_values);
+                if (to == z_values) { times = 1; }
+                while ((times > 0) && (n + wn + 2 < 60000)) {
+                    var i = n - 1;
+                    var more = wn + gap * 2;
+                    while (i >= at) { store8(text + i + more, load8(text + i)); i = i - 1; }
+                    if (gap == 1) { store8(text + at, 32); store8(text + at + wn + 1, 32); }
+                    memcpy(text + at + gap, w, wn);
+                    n = n + more;
+                    times = times - 1;
+                }
+            } elif ((what == 4) && (n > 0)) {
+                store8(text + z_dice(n), z_dice(256));
+            } elif (what == 5) {
+                var cut = z_dice(20);
+                if (at + cut > n) { cut = n - at; }
+                for (var i = at; i + cut < n; i += 1) { store8(text + i, load8(text + i + cut)); }
+                n = n - cut;
+            } elif ((what == 6) && (n < 30000)) {
+                var c = z_dice(100);
+                if (at + c > n) { c = n - at; }
+                memcpy(text + n, text + at, c);
+                n = n + c;
+            } elif (z_dice(10) == 0) {
+                n = at;
+            }
+        }
+        if (argc() > 3) { sys_write(1, text, n); return 0; }
+        var t = clock_now();
+        _rkc_work_block = z_dice(2) * 65536;
+        rkc_is_svg(t_at_wall(text, n), n);
+        var d = rkc_read(t_allocator(), t_at_wall(text, n), n, &t_err);
+        if (d == 0) {
+            refused = refused + 1;
+            var code = rkc_err_code(&t_err);
+            if ((code == RKC_OK) || (code == RKC_ERR_MEMORY) || (code > RKC_ERR_ARGS)) { return z_bad("no "
+                  + "reason", began); }
+            if (rkc_err_line(&t_err) < 1) { return z_bad("no line", began); }
+        } else {
+            drawn = drawn + 1;
+            var surface: i64[4];
+            var side = 64;
+            if (z_dice(10) == 0) { side = 512; }
+            surface[0] = 1 + z_dice(side);
+            surface[1] = 1 + z_dice(side);
+            surface[3] = surface[0] * 4;
+            surface[2] = room;
+            if (z_dice(2) == 0) { surface[2] = room + ROOM - surface[1] * surface[3]; }
+            memset(surface[2], 0, surface[1] * surface[3]);
+            var w = 1 + z_dice(side);
+            var h = 1 + z_dice(side);
+            var e = rkc_draw_premul(d, &surface, z_dice(side) - side / 2, z_dice(side) - side / 2, w, h, 0);
+            if ((e != RKC_OK) && (e != RKC_ERR_WORK) && (e != RKC_ERR_MEMORY)) { return z_bad("not drawn", began); }
+            if (a_most > 600000000) { return z_bad("too much memory", began); }
+            for (var i = 0; i < surface[0] * surface[1]; i += 1) {
+                var p = surface[2] + i * 4;
+                var a = load8(p + 3);
+                if ((load8(p) > a) || (load8(p + 1) > a) || (load8(p + 2) > a)) { return z_bad("more colour than "
+                      + "alpha", began); }
+            }
+            rkc_draw(d, &surface, z_dice(9) - 4, z_dice(9) - 4, w, h, 0x80123456);
+            rkc_coverage(d, surface[2], surface[0], surface[0], surface[1]);
+            for (var i = 0; i < rkc_passed_count(d); i += 1) { strlen(rkc_passed_name(d, i)); }
+            rkc_width(d);
+            rkc_free(d);
+        }
+        if (sd_alloc_get() != 0) { return z_bad("sadish's hook is not as it was", began); }
+        if (a_blocks != 0) { return z_bad("memory is left", began); }
+        if (a_wrong != 0) { return z_bad("a byte behind a block was written", began); }
+        t = clock_now() - t;
+        if (t > slow) { slow = t; }
+        if (t > 30000) { return z_bad("too slow", began); }
+    }
+    println("rounds, drawn, refused, ms of the slowest:");
+    println_int(rounds);
+    println_int(drawn);
+    println_int(refused);
+    println_int(slow);
+    return 0;
+}
+
+fn clock_now(): i64 { return sys_clock_monotonic_ns() / 1000000; }
+
+fn z_bad(what, seed): i64 {
+    println(what);
+    println("with the seed");
+    println_int(seed);
+    return 1;
+}
+var ec = main();
+sys_exit_group(ec);

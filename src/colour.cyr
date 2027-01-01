@@ -1,0 +1,169 @@
+# colour.cyr — colours as SVG and CSS write them. A colour is 0xAARRGGBB here; what is none is below 0.
+
+enum RkcPaint {
+    RKC_NO_PAINT = 0 - 1;      # `none`
+    RKC_CURRENT = 0 - 2;       # `currentColor`: the element's `color`
+    RKC_INK = 0 - 3;           # a `color` that the file leaves to the program
+}
+
+fn _rkc_hex(c): i64 {
+    if (_rkc_digit(c) == 1) { return c - 48; }
+    c = c | 32;
+    if ((c >= 97) && (c <= 102)) { return c - 87; }
+    return 0 - 1;
+}
+
+# 0..255 from a number in that range or beyond it, rounded
+fn _rkc_byte(v: f64): i64 {
+    if (v >= 255.0) { return 255; }
+    if (v > 0.0) { return f64_to(v + 0.5); }
+    return 0;
+}
+
+# One of red, green and blue of a hue: `t` is where it stands on the circle, in sixths
+fn _rkc_hue(lo: f64, hi: f64, t: f64): f64 {
+    if (t < 0.0) { t = t + 6.0; }
+    if (t >= 6.0) { t = t - 6.0; }
+    if (t < 1.0) { return lo + (hi - lo) * t; }
+    if (t < 3.0) { return hi; }
+    if (t < 4.0) { return lo + (hi - lo) * (4.0 - t); }
+    return lo;
+}
+
+# rgb(), rgba(), hsl() and hsla(), from after the `(` on. By CSS there are two ways to write them: all with commas,
+# where no part is `none`, and percentages and numbers are not mixed; and all with blanks, with a `/` before the alpha.
+fn _rkc_colour_fn(p, end, hsl): (i64, i64) {
+    var v: f64[4];
+    var unit: i64[4];          # 1: in percent
+    var n = 0;
+    var commas = 0;
+    var none = 0;
+    p = _rkc_skip(p, end);
+    loop {
+        if (p >= end) { return (0, 0); }
+        var c = load8(p);
+        if (c == 41) { p = p + 1; break; }
+        if (n == 4) { return (0, 0); }
+        if (n > 0) {
+            if (n == 1) { commas = c == 44; }
+            if (commas == 1) {
+                if (c != 44) { return (0, 0); }
+            } elif ((c == 47) != (n == 3)) {
+                return (0, 0);
+            }
+            if ((commas == 1) || (n == 3)) { p = _rkc_skip(p + 1, end); }
+        }
+        unit[n] = 0;
+        if ((commas == 0) && (_rkc_one_of(p, end, "none") == 4)) {
+            v[n] = 0.0;
+            none = 1;
+            n = n + 1;
+            p = _rkc_skip(p + 4, end);
+            continue;
+        }
+        var q, a = _rkc_number(p, end);
+        if (q == 0) { return (0, 0); }
+        if (q < end) {
+            if (load8(q) == 37) {
+                unit[n] = 1;
+                q = q + 1;
+            } elif ((hsl == 1) && (n == 0)) {
+                var turned, deg = _rkc_arg(p, end);
+                if (turned != 0) { q = turned; a = deg; }
+            }
+        }
+        v[n] = a;
+        n = n + 1;
+        p = _rkc_skip(q, end);
+    }
+    if (n < 3) { return (0, 0); }
+    if ((hsl == 1) && (unit[0] == 1)) { return (0, 0); }
+    if (commas == 1) {
+        if (none == 1) { return (0, 0); }
+        if (hsl == 1) {
+            if ((unit[1] == 0) || (unit[2] == 0)) { return (0, 0); }
+        } elif ((unit[0] != unit[1]) || (unit[1] != unit[2])) {
+            return (0, 0);
+        }
+    }
+    var alpha = 255;
+    if (n == 4) {
+        if (unit[3] == 1) { v[3] = v[3] / 100.0; }
+        alpha = _rkc_byte(v[3] * 255.0);
+    }
+    if (hsl == 0) {
+        for (var i = 0; i < 3; i += 1) { if (unit[i] == 1) { v[i] = v[i] * 255.0 / 100.0; } }
+    } else {
+        var h: f64 = f64_fmod(v[0], 360.0);
+        h = h / 60.0;
+        if (h < 0.0) { h = h + 6.0; }
+        for (var i = 1; i < 3; i += 1) {
+            if (v[i] > 0.0) { if (v[i] > 100.0) { v[i] = 100.0; } } else { v[i] = 0.0; }
+        }
+        var s: f64 = v[1] / 100.0;
+        var l: f64 = v[2] / 100.0;
+        var hi: f64 = l + s - l * s;
+        if (l <= 0.5) { hi = l + l * s; }
+        var lo: f64 = l * 2.0 - hi;
+        v[0] = _rkc_hue(lo, hi, h + 2.0) * 255.0;
+        v[1] = _rkc_hue(lo, hi, h) * 255.0;
+        v[2] = _rkc_hue(lo, hi, h - 2.0) * 255.0;
+    }
+    return (p, (alpha << 24) | (_rkc_byte(v[0]) << 16) | (_rkc_byte(v[1]) << 8) | _rkc_byte(v[2]));
+}
+
+# The colour at `p`: the place after it and 0xAARRGGBB or RKC_CURRENT. (0, 0) when there is none that is known.
+fn _rkc_colour(p, end): (i64, i64) {
+    if (p >= end) { return (0, 0); }
+    if (load8(p) == 35) {
+        var h = 0;
+        var n = 0;
+        p = p + 1;
+        while (p + n < end) {
+            var d = _rkc_hex(load8(p + n));
+            if (d < 0) { break; }
+            if (n < 8) { h = (h << 4) | d; }
+            n = n + 1;
+        }
+        if ((n == 3) || (n == 4)) {
+            if (n == 3) { h = (h << 4) | 15; }
+            h = ((h & 0xF000) << 12) | ((h & 0xF00) << 8) | ((h & 0xF0) << 4) | (h & 15);
+            h = h * 17;
+        } elif (n == 6) {
+            h = (h << 8) | 255;
+        } elif (n != 8) {
+            return (0, 0);
+        }
+        return (p + n, ((h & 255) << 24) | (h >> 8));
+    }
+    var n = 0;
+    while (p + n < end) {
+        var c = load8(p + n) | 32;
+        if ((c < 97) || (c > 122)) { break; }
+        n = n + 1;
+    }
+    if (n == 0) { return (0, 0); }
+    if (p + n < end) {
+        if (load8(p + n) == 40) {
+            if ((_rkc_is(p, end, "rgb(", 4) == 1) || (_rkc_is(p, end, "rgba(", 5) == 1)) {
+                var q, v = _rkc_colour_fn(p + n + 1, end, 0);
+                return (q, v);
+            }
+            if ((_rkc_is(p, end, "hsl(", 4) == 1) || (_rkc_is(p, end, "hsla(", 5) == 1)) {
+                var q, v = _rkc_colour_fn(p + n + 1, end, 1);
+                return (q, v);
+            }
+            return (0, 0);
+        }
+    }
+    var id = _rkc_word(RKC_IN_COLOURS, p, n, 1);
+    if (id > 0) {
+        var c = _rkc_rgb[id];
+        if (c < 0x1000000) { c = c | 0xFF000000; }
+        return (p + n, c);
+    }
+    id = _rkc_word(RKC_IN_KEYWORDS, p, n, 1);
+    if (id == RKC_K_CURRENT) { return (p + n, RKC_CURRENT); }
+    if (id == RKC_K_TRANSPARENT) { return (p + n, 0); }
+    return (0, 0);
+}

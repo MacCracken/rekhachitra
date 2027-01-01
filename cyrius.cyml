@@ -14,12 +14,33 @@ output = "build/rekhachitra-smoke"
 # In the order of the includes: a module may use the constants of those before it.
 [lib]
 modules = [
+    "src/limits.cyr",
     "src/sniff.cyr",
+    "src/mem.cyr",
+    "src/number.cyr",
+    "src/words.cyr",
+    "src/xml.cyr",
+    "src/matrix.cyr",
+    "src/colour.cyr",
+    "src/path.cyr",
+    "src/style.cyr",
+    "src/document.cyr",
+    "src/simple.cyr",
+    "src/read.cyr",
+    "src/flatten.cyr",
+    "src/stroke.cyr",
+    "src/draw.cyr",
 ]
 
 [deps]
-stdlib = ["string", "alloc", "io", "syscalls"]
+stdlib = ["string", "alloc", "io", "syscalls", "math"]
+
+# What the shapes are drawn with
+[deps.sadish]
+git = "https://github.com/MacCracken/sadish.git"
+tag = "0.12.2"
+modules = ["dist/sadish.cyr"]
 
 # For the tests only
 [test]
-stdlib = ["assert", "fmt"]
+stdlib = ["assert", "fmt", "args", "freelist"]

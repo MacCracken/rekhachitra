@@ -1,0 +1,358 @@
+# numbers.tcyr — numbers and lengths as paths and attributes have them, colours, transforms, and the words.
+include "tests/help.cyr"
+
+# The number at the beginning of `s` times 1,000,000, and how many bytes it has
+fn n_is(s, want: f64, bytes): i64 {
+    var n = strlen(s);
+    var p = t_at_wall(s, n);
+    var q, v = _rkc_number(p, p + n);
+    if (q == 0) { return assert_eq(0 - 1, bytes, s); }
+    if (q - p != bytes) { return assert_eq(q - p, bytes, s); }
+    # Bit for bit: every one is the f64 nearest to what stands there.
+    var b: f64 = v - want;
+    return assert_eq(b == 0.0, 1, s);
+}
+
+fn n_none(s): i64 {
+    var n = strlen(s);
+    var p = t_at_wall(s, n);
+    var q, v = _rkc_number(p, p + n);
+    return assert_eq(q, 0, s);
+}
+
+fn t_numbers() {
+    n_is("0", 0.0, 1);
+    n_is("12", 12.0, 2);
+    n_is("-12", -12.0, 3);
+    n_is("+12", 12.0, 3);
+    n_is("1.5", 1.5, 3);
+    n_is(".5", 0.5, 2);
+    n_is("-.5", -0.5, 3);
+    n_is(".5.5", 0.5, 2);
+    n_is("1.5.5", 1.5, 3);
+    n_is("1-2", 1.0, 1);
+    n_is("1+2", 1.0, 1);
+    n_is("1.", 1.0, 1);
+    n_is("1.x", 1.0, 1);
+    n_is("1e2", 100.0, 3);
+    n_is("1E2", 100.0, 3);
+    n_is("1e+2", 100.0, 4);
+    n_is("15e-1", 1.5, 5);
+    n_is(".5e1.5", 5.0, 4);
+    n_is("1e2e3", 100.0, 3);
+    n_is("2e", 2.0, 1);
+    n_is("2em", 2.0, 1);
+    n_is("2ex", 2.0, 1);
+    n_is("2e-", 2.0, 1);
+    n_is("2e-x", 2.0, 1);
+    n_is("007", 7.0, 3);
+    n_is("0.1", 0.1, 3);
+    n_is("0.000000000000000000000000000001", 0.000000000000000000000000000001, 32);
+    n_is("123456789012345678901234567890", 123456789012345678901234567890.0, 30);
+    n_is("3.14159265358979323846264338327950288", 3.14159265358979323846264338327950288, 37);
+    n_is("9007199254740993", 9007199254740992.0, 16);
+    n_is("0.30000000000000004", 0.30000000000000004, 19);
+    n_is("1e99", 340282346638528860000000000000000000000.0, 4);
+    n_is("-1e999999999999", -340282346638528860000000000000000000000.0, 15);
+    n_is("1e-999999999999", 0.0, 15);
+    n_is("0e999999999999", 0.0, 14);
+    # So small that nobody will ever see it is nothing. Near the least f64 each of these took as long as 700 others.
+    n_is("2.4703282292062327208e-324", 0.0, 26);
+    n_is("1e-61", 0.0, 5);
+    n_is("0.0000000000000000000000000000000000000000000000000000000000000000001", 0.0, 69);
+    n_is("1e-59", 0.00000000000000000000000000000000000000000000000000000000001, 5);
+    n_is("1000000000000000000000000000000e-79", 0.0000000000000000000000000000000000000000000000001, 35);
+    n_none("");
+    n_none("-");
+    n_none("+");
+    n_none(".");
+    n_none("-.");
+    n_none(".e5");
+    n_none("e5");
+    n_none("x");
+    n_none(" 1");
+    n_none("--1");
+    n_none("nan");
+    n_none("inf");
+}
+
+# A length times 1,000, its unit, and how many bytes it has
+fn l_is(s, want, unit, bytes): i64 {
+    var n = strlen(s);
+    var p = t_at_wall(s, n);
+    var q, v, u = _rkc_length(p, p + n);
+    if (q == 0) { return assert_eq(0 - 1, bytes, s); }
+    if (u != unit) { return assert_eq(u, unit, s); }
+    if (q - p != bytes) { return assert_eq(q - p, bytes, s); }
+    return assert_eq(f64_to(f64_floor(v * 1000.0 + 0.5)), want, s);
+}
+
+fn t_lengths() {
+    l_is("12", 12000, RKC_U_NONE, 2);
+    l_is("12px", 12000, RKC_U_LENGTH, 4);
+    l_is("12PX", 12000, RKC_U_LENGTH, 4);
+    l_is("12%", 12000, RKC_U_PERCENT, 3);
+    l_is("12pt", 16000, RKC_U_LENGTH, 4);
+    l_is("1pc", 16000, RKC_U_LENGTH, 3);
+    l_is("1in", 96000, RKC_U_LENGTH, 3);
+    l_is("2.54cm", 96000, RKC_U_LENGTH, 6);
+    l_is("25.4mm", 96000, RKC_U_LENGTH, 6);
+    l_is("101.6Q", 96000, RKC_U_LENGTH, 6);
+    l_is("2em", 32000, RKC_U_LENGTH, 3);
+    l_is("2ex", 16000, RKC_U_LENGTH, 3);
+    l_is("2rem", 32000, RKC_U_LENGTH, 4);
+    l_is("1e1em", 160000, RKC_U_LENGTH, 5);
+    l_is("-3px", 0 - 3000, RKC_U_LENGTH, 4);
+    l_is("12,", 12000, RKC_U_NONE, 2);
+    l_is("12 px", 12000, RKC_U_NONE, 2);
+    l_is("12x", 0, 0, 0 - 1);
+    l_is("12pxx", 0, 0, 0 - 1);
+    l_is("12p", 0, 0, 0 - 1);
+    l_is("12vw", 0, 0, 0 - 1);
+    l_is("", 0, 0, 0 - 1);
+    l_is("px", 0, 0, 0 - 1);
+    _rkc_em = 10.0;
+    _rkc_rem = 5.0;
+    l_is("2em", 20000, RKC_U_LENGTH, 3);
+    l_is("2ex", 10000, RKC_U_LENGTH, 3);
+    l_is("2rem", 10000, RKC_U_LENGTH, 4);
+    _rkc_em = 16.0;
+    _rkc_rem = 16.0;
+}
+
+fn c_is(s, want): i64 {
+    var n = strlen(s);
+    var p = t_at_wall(s, n);
+    var q, v = _rkc_colour(p, p + n);
+    if (q == 0) { return assert_eq(0 - 99, want, s); }
+    return assert_eq(v, want, s);
+}
+
+fn t_colours() {
+    # The words, from the list in CSS Color 4: the first, the last, and neighbours of others
+    c_is("aliceblue", 0xFFF0F8FF);
+    c_is("yellowgreen", 0xFF9ACD32);
+    c_is("black", 0xFF000000);
+    c_is("white", 0xFFFFFFFF);
+    c_is("darkgray", 0xFFA9A9A9);
+    c_is("darkgreen", 0xFF006400);
+    c_is("darkgrey", 0xFFA9A9A9);
+    c_is("gold", 0xFFFFD700);
+    c_is("green", 0xFF008000);
+    c_is("lime", 0xFF00FF00);
+    c_is("mediumseagreen", 0xFF3CB371);
+    c_is("peru", 0xFFCD853F);
+    c_is("rebeccapurple", 0xFF663399);
+    c_is("slategray", 0xFF708090);
+    c_is("teal", 0xFF008080);
+    c_is("TeAl", 0xFF008080);
+    c_is("transparent", 0);
+    c_is("currentColor", RKC_CURRENT);
+    c_is("#123", 0xFF112233);
+    c_is("#1234", 0x44112233);
+    c_is("#AbCdEf", 0xFFABCDEF);
+    c_is("#11223344", 0x44112233);
+    c_is("rgb(1,2,3)", 0xFF010203);
+    c_is("rgb(1.5,2.4,300)", 0xFF0202FF);
+    c_is("rgb(-5,0,0)", 0xFF000000);
+    c_is("rgb(100%,50%,0%)", 0xFFFF8000);
+    c_is("rgb(1 2 3)", 0xFF010203);
+    c_is("rgb(1 2 3/50%)", 0x80010203);
+    c_is("rgba(1,2,3,.2)", 0x33010203);
+    c_is("rgba(1,2,3,7)", 0xFF010203);
+    c_is("hsl(120,100%,50%)", 0xFF00FF00);
+    c_is("hsl(-120,100%,50%)", 0xFF0000FF);
+    c_is("hsl(.25turn 100% 50%)", 0xFF80FF00);
+    c_is("hsl(0,0%,50%)", 0xFF808080);
+    c_is("hsl(0,200%,50%)", 0xFFFF0000);
+    c_is("hsl(0,200%,25%)", 0xFF800000);
+    c_is("hsl(0 100% 150%)", 0xFFFFFFFF);
+    c_is("hsl(0,-5%,50%)", 0xFF808080);
+    # Without commas `none` is a 0, and the kinds of number may be mixed. With them neither is so.
+    c_is("rgb(255 none 0)", 0xFFFF0000);
+    c_is("rgb(none 1 2)", 0xFF000102);
+    c_is("rgb(1 2 3 / none)", 0x00010203);
+    c_is("hsl(NONE 0% 50%)", 0xFF808080);
+    c_is("rgb(100% 1 0%)", 0xFFFF0100);
+    c_is("hsl(120 100 50)", 0xFF00FF00);
+    c_is("rgb(255, none, 0)", 0 - 99);
+    c_is("rgb(none, 1, 2)", 0 - 99);
+    c_is("rgb(100%, 1, 0%)", 0 - 99);
+    c_is("rgb(1, 100%, 100%)", 0 - 99);
+    c_is("rgb(1, 1, 100%)", 0 - 99);
+    c_is("hsl(120, 100, 50%)", 0 - 99);
+    c_is("hsl(120, 100%, 50)", 0 - 99);
+    c_is("hsl(1%, 100%, 50%)", 0 - 99);
+    c_is("rgb(1, 2 3)", 0 - 99);
+    c_is("rgb(1 2, 3)", 0 - 99);
+    c_is("rgb(1 2 3 4)", 0 - 99);
+    c_is("rgb(1 2 3, 4)", 0 - 99);
+    c_is("rgb(1, 2, 3 / 4)", 0 - 99);
+    c_is("rgb(1 2 / 3)", 0 - 99);
+    c_is("rgb(1 2 nonesuch)", 0 - 99);
+    # Those of the system, as Chromium has them: the first, the last, and one that can be seen through
+    c_is("AccentColor", 0xFF0075FF);
+    c_is("WindowText", 0xFF000000);
+    c_is("buttonface", 0xFFEFEFEF);
+    c_is("linktext", 0xFF0000EE);
+    c_is("Highlight", 0xCC0041C6);
+    c_is("#12", 0 - 99);
+    c_is("#12345", 0 - 99);
+    c_is("#1234567", 0 - 99);
+    c_is("#", 0 - 99);
+    c_is("rgb(1,2)", 0 - 99);
+    c_is("rgb(1,2,3,4,5)", 0 - 99);
+    c_is("rgb(1,2,3", 0 - 99);
+    c_is("rgb(1,2,)", 0 - 99);
+    c_is("rgb 1,2,3)", 0 - 99);
+    c_is("lab(1 2 3)", 0 - 99);
+    c_is("aliceblu", 0 - 99);
+    c_is("none", 0 - 99);
+    c_is("", 0 - 99);
+}
+
+var m: f64[6];
+
+# What a transform makes of the point (x, y), times 1,000
+fn m_is(s, x: f64, y: f64, wx, wy): i64 {
+    var n = strlen(s);
+    var p = t_at_wall(s, n);
+    _rkc_m_set(&m, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+    _rkc_transform(p, p + n, 0, 0.0, 0.0, &m);
+    var tx = f64_to(f64_floor((m[0] * x + m[2] * y + m[4]) * 1000.0 + 0.5));
+    var ty = f64_to(f64_floor((m[1] * x + m[3] * y + m[5]) * 1000.0 + 0.5));
+    if (tx != wx) { return assert_eq(tx, wx, s); }
+    return assert_eq(ty, wy, s);
+}
+
+# One in `style`, in an <svg> of 40 x 20: what it makes of the point, or 0 when it is refused
+fn s_is(s, x: f64, y: f64, wx, wy): i64 {
+    var n = strlen(s);
+    var p = t_at_wall(s, n);
+    _rkc_m_set(&m, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+    if (_rkc_transform(p, p + n, 1, 40.0, 20.0, &m) == 0) { return assert_eq(0, wx, s); }
+    var tx = f64_to(f64_floor((m[0] * x + m[2] * y + m[4]) * 1000.0 + 0.5));
+    var ty = f64_to(f64_floor((m[1] * x + m[3] * y + m[5]) * 1000.0 + 0.5));
+    if (tx != wx) { return assert_eq(tx, wx, s); }
+    return assert_eq(ty, wy, s);
+}
+
+fn t_style() {
+    s_is("translate(10px)", 1.0, 2.0, 11000, 2000);
+    s_is("translate( 10px , 1mm )", 1.0, 2.0, 11000, 5780);
+    s_is("translate(25%, 25%)", 1.0, 2.0, 11000, 7000);
+    s_is("translateX(25%)", 1.0, 2.0, 11000, 2000);
+    s_is("translateY(25%)", 1.0, 2.0, 1000, 7000);
+    s_is("scale(3)", 1.0, 2.0, 3000, 6000);
+    s_is("scale(300%, 2)", 1.0, 2.0, 3000, 4000);
+    s_is("scaleX(3) scaleY(50%)", 1.0, 2.0, 3000, 1000);
+    s_is("SCALE(3)TranslateX(1PX)", 1.0, 2.0, 6000, 6000);
+    s_is("rotate(90deg)", 1.0, 2.0, 0 - 2000, 1000);
+    s_is("rotate(0)", 1.0, 2.0, 1000, 2000);
+    s_is("skew(45deg)", 1.0, 2.0, 3000, 2000);
+    s_is("skew(45deg, 45deg)", 1.0, 2.0, 3000, 3000);
+    s_is("skew(0, 45deg)", 1.0, 2.0, 1000, 3000);
+    s_is("skewX(45deg)", 1.0, 2.0, 3000, 2000);
+    s_is("skewY(45deg)", 1.0, 2.0, 1000, 3000);
+    s_is("matrix(1, 2, 3, 4, 5, 6)", 1.0, 2.0, 12000, 16000);
+    s_is("translate(10)", 1.0, 2.0, 0, 0);
+    s_is("translate(10px 5px)", 1.0, 2.0, 0, 0);
+    s_is("translate(10px,)", 1.0, 2.0, 0, 0);
+    s_is("translate(1px,1px,1px)", 1.0, 2.0, 0, 0);
+    s_is("translate (1px)", 1.0, 2.0, 0, 0);
+    s_is("scale(2),scale(2)", 1.0, 2.0, 0, 0);
+    s_is("scale(2px)", 1.0, 2.0, 0, 0);
+    s_is("scale()", 1.0, 2.0, 0, 0);
+    s_is("rotate(90)", 1.0, 2.0, 0, 0);
+    s_is("rotate(90px)", 1.0, 2.0, 0, 0);
+    s_is("rotate(90deg, 10, 10)", 1.0, 2.0, 0, 0);
+    s_is("matrix(1 2 3 4 5 6)", 1.0, 2.0, 0, 0);
+    s_is("matrix(1, 2, 3, 4, 5)", 1.0, 2.0, 0, 0);
+    s_is("scale(2) blorb(1)", 1.0, 2.0, 0, 0);
+}
+
+fn t_transforms() {
+    # In an attribute capitals count.
+    m_is("Scale(2)", 1.0, 2.0, 1000, 2000);
+    m_is("skewx(45)", 1.0, 2.0, 1000, 2000);
+    m_is("SkewX(45)", 1.0, 2.0, 1000, 2000);
+    m_is("skew(45)", 1.0, 2.0, 1000, 2000);
+    m_is("translateX(3)", 1.0, 2.0, 1000, 2000);
+    m_is("", 1.0, 2.0, 1000, 2000);
+    m_is("translate(10)", 1.0, 2.0, 11000, 2000);
+    m_is("translate(10,20)", 1.0, 2.0, 11000, 22000);
+    m_is("translate(10-20)", 1.0, 2.0, 11000, 0 - 18000);
+    m_is("scale(3)", 1.0, 2.0, 3000, 6000);
+    m_is("scale(3 -1)", 1.0, 2.0, 3000, 0 - 2000);
+    m_is("rotate(90)", 1.0, 2.0, 0 - 2000, 1000);
+    m_is("rotate(-90)", 1.0, 2.0, 2000, 0 - 1000);
+    m_is("rotate(180)", 1.0, 2.0, 0 - 1000, 0 - 2000);
+    m_is("rotate(450)", 1.0, 2.0, 0 - 2000, 1000);
+    m_is("rotate(30)", 1.0, 0.0, 866, 500);
+    m_is("rotate(300)", 1.0, 0.0, 500, 0 - 866);
+    m_is("rotate(90 10 10)", 10.0, 0.0, 20000, 10000);
+    m_is("skewX(45)", 1.0, 2.0, 3000, 2000);
+    m_is("skewY(45)", 1.0, 2.0, 1000, 3000);
+    m_is("matrix(1 2 3 4 5 6)", 1.0, 2.0, 12000, 16000);
+    # The last one meets the point first.
+    m_is("translate(10) scale(2)", 1.0, 2.0, 12000, 4000);
+    m_is("scale(2) translate(10)", 1.0, 2.0, 22000, 4000);
+    m_is("scale(2),translate(10)", 1.0, 2.0, 22000, 4000);
+    m_is("scale(2)translate(10)rotate(90)", 1.0, 2.0, 16000, 2000);
+    m_is("matrix(1 2 3 4 5 6) matrix(7 8 9 10 11 12)", 1.0, 2.0, 161000, 238000);
+    # Up to a fault
+    m_is("translate(10) blorb(1) scale(2)", 1.0, 2.0, 11000, 2000);
+    m_is("translate(10) scale(1 2 3)", 1.0, 2.0, 11000, 2000);
+    m_is("translate(10) rotate(1 2)", 1.0, 2.0, 11000, 2000);
+    m_is("translate(10) scale(2", 1.0, 2.0, 11000, 2000);
+    m_is("translate(10) matrix(1 2 3 4 5)", 1.0, 2.0, 11000, 2000);
+    m_is("translate(10) scale(2,)", 1.0, 2.0, 11000, 2000);
+    m_is("translate(10) translate", 1.0, 2.0, 11000, 2000);
+    m_is("translate(10px)", 1.0, 2.0, 1000, 2000);
+    # A quarter turn is exact, to the last bit.
+    var s, c = _rkc_turn(90.0);
+    assert_eq((s == 1.0) && (c == 0.0), 1, "the sine and cosine of 90 degrees");
+    var s2, c2 = _rkc_turn(-3690.0);
+    assert_eq((s2 == -1.0) && (c2 == 0.0), 1, "and of -3690");
+    # Everywhere else as the standard library has them, to 14 digits
+    var worst: f64 = 0.0;
+    for (var i = 0 - 400; i <= 400; i += 1) {
+        var d: f64 = f64_from(i) * 1.7;
+        var a, b = _rkc_turn(d);
+        var r: f64 = d * 0.017453292519943295;
+        var e: f64 = f64_sin(r);
+        var f: f64 = f64_cos(r);
+        e = (e - a) * (e - a) + (f - b) * (f - b);
+        if (e > worst) { worst = e; }
+    }
+    assert_eq(worst < 0.0000000000000000000000000001, 1, "800 other angles");
+}
+
+fn t_words() {
+    assert_eq(_rkc_word(RKC_IN_ELEMENTS, "svg", 3, 0), RKC_E_SVG, "the first element");
+    assert_eq(_rkc_word(RKC_IN_ELEMENTS, "set", 3, 0), RKC_E_SET, "the last one: the list and its numbers agree");
+    assert_eq(_rkc_word(RKC_IN_ELEMENTS, "filter", 6, 0), RKC_E_FILTER, "one between");
+    assert_eq(_rkc_word(RKC_IN_ELEMENTS, "foreignObject", 13, 0), RKC_E_FOREIGN, "and another");
+    assert_eq(_rkc_word(RKC_IN_ELEMENTS, "SVG", 3, 0), 0, "capitals are others");
+    assert_eq(_rkc_word(RKC_IN_ELEMENTS, "x", 1, 0), 0, "a property is no element");
+    assert_eq(_rkc_word(RKC_IN_PROPS, "x", 1, 0), RKC_P_X, "the first property");
+    assert_eq(_rkc_word(RKC_IN_PROPS, "padding", 7, 0), RKC_P_PADDING, "the last one");
+    assert_eq(_rkc_word(RKC_IN_PROPS, "color", 5, 0), RKC_P_COLOR, "one between");
+    assert_eq(_rkc_word(RKC_IN_PROPS, "shape-rendering", 15, 0), RKC_P_RENDERING, "and another");
+    assert_eq(_rkc_word(RKC_IN_KEYWORDS, "none", 4, 1), RKC_K_NONE, "the first keyword");
+    assert_eq(_rkc_word(RKC_IN_KEYWORDS, "LARGER", 6, 1), RKC_K_LARGER, "the last one, in capitals");
+    assert_eq(RKC_P_PADDING + 1, RKC_P_COUNT, "and nothing after the last property");
+}
+
+fn main() {
+    t_begin();
+    t_numbers();
+    t_lengths();
+    t_colours();
+    t_transforms();
+    t_style();
+    t_words();
+    return t_end();
+}
+var ec = main();
+sys_exit_group(ec);

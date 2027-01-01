@@ -1,0 +1,110 @@
+# help.cyr — what the suites have in common. Every file a test reads ends where a page of memory ends, and the page
+# after it may not be touched: a read past the end stops the test. Every block that the library asks for, also during a
+# draw, has a mark behind its last byte, which is looked at when the block comes back.
+include "lib/assert.cyr"
+include "lib/freelist.cyr"
+include "src/lib.cyr"
+
+const T_PAGES = 65536;
+var t_wall = 0;                # where the page begins that may not be read
+
+# An allocator that counts, that marks the end of each block, and that refuses from the request on that `a_stop` names
+var a_blocks = 0;
+var a_bytes = 0;
+var a_most = 0;                # the most bytes there were at once
+var a_calls = 0;
+var a_stop = 0 - 1;
+var a_wrong = 0;
+var a_table: i64[5];
+
+fn a_alloc(state, n): i64 {
+    a_calls = a_calls + 1;
+    if (n <= 0) { a_wrong = a_wrong + 1; }
+    if ((a_stop >= 0) && (a_calls > a_stop)) { return 0; }
+    var p = fl_alloc(n + 24);
+    if (p == 0) { return 0; }
+    store64(p, n);
+    store64(p + 8, 0x600D);
+    # Nothing may count on a clean block.
+    memset(p + 16, 0xA5, n);
+    store64(p + 16 + n, 0x0123456789ABCDEF);
+    a_blocks = a_blocks + 1;
+    a_bytes = a_bytes + n;
+    if (a_bytes > a_most) { a_most = a_bytes; }
+    return p + 16;
+}
+
+fn a_free(state, p): i64 {
+    if (load64(p - 8) != 0x600D) { a_wrong = a_wrong + 1; return 0; }
+    var n = load64(p - 16);
+    if (load64(p + n) != 0x0123456789ABCDEF) { a_wrong = a_wrong + 1; }
+    store64(p - 8, 0xDEAD);
+    a_blocks = a_blocks - 1;
+    a_bytes = a_bytes - n;
+    return fl_free(p - 16);
+}
+
+fn t_allocator(): i64 { return &a_table; }
+
+fn t_begin(): i64 {
+    alloc_init();
+    fl_init();
+    store64(&a_table, &a_alloc);
+    store64(&a_table + 8, 0);
+    store64(&a_table + 16, &a_free);
+    store64(&a_table + 24, 0);
+    store64(&a_table + 32, 0);
+    # Every request of a draw gets a block of its own. ⚠ On AGNOS that is 2 MB each, and draw.tcyr and limits.tcyr need
+    # more memory than there is: take 65536 there.
+    _rkc_work_block = 0;
+    #ifdef CYRIUS_TARGET_AGNOS
+    # No page can be closed there: what is read past the end is found on Linux.
+    t_wall = alloc(T_PAGES + 8) + T_PAGES;
+    #endif
+    #ifndef CYRIUS_TARGET_AGNOS
+    var p = cyr_mmap(0, T_PAGES + 65536, 3, 34, 0 - 1, 0);
+    cyr_mprotect(p + T_PAGES, 65536, 0);
+    t_wall = p + T_PAGES;
+    #endif
+    return 0;
+}
+
+# The bytes s[0..n) right before the wall
+fn t_at_wall(s, n): i64 {
+    if (n > T_PAGES) { return 0; }
+    memcpy(t_wall - n, s, n);
+    return t_wall - n;
+}
+
+var t_err: i64[2];
+
+fn t_read_n(s, n): i64 { return rkc_read(t_allocator(), t_at_wall(s, n), n, &t_err); }
+fn t_read(s): i64 { return t_read_n(s, strlen(s)); }
+
+# An <svg> of 40 x 40 units with `inner` in it
+var t_text = 0;
+fn t_svg(inner): i64 {
+    if (t_text == 0) { t_text = alloc(T_PAGES); }
+    store8(t_text, 0);
+    t_add("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 40 40\">");
+    t_add(inner);
+    t_add("</svg>");
+    return t_read(t_text);
+}
+fn t_add(s): i64 { memcpy(t_text + strlen(t_text), s, strlen(s) + 1); return 0; }
+
+# `a` is no more than `by` away from `b`.
+fn t_near(a, b, by, name): i64 {
+    var d = a - b;
+    if (d < 0) { d = 0 - d; }
+    if (d > by) { assert_eq(a, b, name); return 0; }
+    assert_eq(1, 1, name);
+    return 1;
+}
+
+# The end of a suite: what main() answers
+fn t_end(): i64 {
+    assert_eq(a_wrong, 0, "no byte behind a block was written, and none was given back twice");
+    assert_eq(a_blocks, 0, "and no block is left");
+    return assert_summary() > 0;
+}

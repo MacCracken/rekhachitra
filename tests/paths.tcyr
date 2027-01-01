@@ -1,0 +1,351 @@
+# paths.tcyr — path data and shapes as outlines: every command in both kinds, the smooth ones after each other
+# command, arcs with every kind of radius, and where a fault ends it. The numbers come from the definitions in SVG 2.
+include "tests/help.cyr"
+
+var b: i64[18];                # RKC_B_SIZE
+var w_text: u8[4096];
+
+fn w_num(v: f64): i64 {
+    # In hundredths, without what is 0 at the end
+    var n = f64_to(f64_floor(v * 100.0 + 0.5));
+    var at = strlen(&w_text);
+    if (n < 0) { store8(&w_text + at, 45); at = at + 1; n = 0 - n; }
+    var d: u8[24];
+    var k = 0;
+    var whole = n / 100;
+    do { d[k] = 48 + whole % 10; whole = whole / 10; k = k + 1; } while (whole > 0);
+    while (k > 0) { k = k - 1; store8(&w_text + at, d[k]); at = at + 1; }
+    n = n % 100;
+    if (n > 0) {
+        store8(&w_text + at, 46);
+        store8(&w_text + at + 1, 48 + n / 10);
+        at = at + 2;
+        if (n % 10 > 0) { store8(&w_text + at, 48 + n % 10); at = at + 1; }
+    }
+    store8(&w_text + at, 0);
+    return 0;
+}
+
+fn w_add(s): i64 { memcpy(&w_text + strlen(&w_text), s, strlen(s) + 1); return 0; }
+
+fn p_begin(): i64 {
+    _rkc_drop(0, &b + RKC_B_VERBS);
+    _rkc_drop(0, &b + RKC_B_POINTS);
+    memset(&b, 0, RKC_B_SIZE);
+    _rkc_b_begin(&b);
+    return 0;
+}
+
+# The outline in words: a letter for each verb and its points after it
+fn p_words(): i64 {
+    w_text[0] = 0;
+    var verbs = load64(&b + RKC_B_VERBS + RKC_L_AT);
+    var p: *f64 = _rkc_floats(load64(&b + RKC_B_POINTS + RKC_L_AT));
+    var at = 0;
+    for (var i = 0; i < load64(&b + RKC_B_VERBS + RKC_L_USED); i += 1) {
+        var v = load8(verbs + i);
+        var k = 1;
+        if (v == RKC_MOVE) { w_add("M"); }
+        if (v == RKC_LINE) { w_add("L"); }
+        if (v == RKC_QUAD) { w_add("Q"); k = 2; }
+        if (v == RKC_CUBIC) { w_add("C"); k = 3; }
+        if (v == RKC_CLOSE) { w_add("Z"); k = 0; }
+        for (var j = 0; j < k * 2; j += 1) {
+            if (j > 0) { w_add(" "); }
+            w_num(p[at]);
+            at = at + 1;
+        }
+    }
+    return &w_text;
+}
+
+fn p_is(s, want): i64 {
+    p_begin();
+    var n = strlen(s);
+    var p = t_at_wall(s, n);
+    _rkc_b_path(&b, p, p + n);
+    var got = p_words();
+    if (streq(got, want) == 0) { println(got); }
+    return assert_eq(streq(got, want), 1, s);
+}
+
+fn t_commands() {
+    p_is("M1 2L3 4", "M1 2L3 4");
+    p_is("m1 2l3 4", "M1 2L4 6");
+    p_is("M1 2 3 4 5 6", "M1 2L3 4L5 6");
+    p_is("m1 2 3 4 5 6", "M1 2L4 6L9 12");
+    p_is("M1 2H5", "M1 2L5 2");
+    p_is("M1 2h5 6", "M1 2L6 2L12 2");
+    p_is("M1 2V5", "M1 2L1 5");
+    p_is("M1 2v5-1", "M1 2L1 7L1 6");
+    p_is("M1 2C3 4 5 6 7 8", "M1 2C3 4 5 6 7 8");
+    p_is("M1 2c3 4 5 6 7 8", "M1 2C4 6 6 8 8 10");
+    p_is("M0 0c1 1 2 2 3 3 1 1 2 2 3 3", "M0 0C1 1 2 2 3 3C4 4 5 5 6 6");
+    p_is("M1 2Q3 4 5 6", "M1 2Q3 4 5 6");
+    p_is("M1 2q3 4 5 6", "M1 2Q4 6 6 8");
+    p_is("M1 2L3 4Z", "M1 2L3 4Z");
+    p_is("M1 2L3 4z", "M1 2L3 4Z");
+    p_is("M1 2L3 4zL5 6", "M1 2L3 4ZM1 2L5 6");
+    p_is("M1 2L3 4zl5 6", "M1 2L3 4ZM1 2L6 8");
+    p_is("M1 2L3 4zm5 6L0 0", "M1 2L3 4ZM6 8L0 0");
+    p_is("M1 2L3 4zz", "M1 2L3 4Z");
+    p_is("M1 2M3 4L5 6", "M1 2M3 4L5 6");
+}
+
+fn t_smooth() {
+    # The first handle is the last one of the curve before, on the other side of the pen; without such a curve, the pen.
+    p_is("M0 0C1 2 3 4 5 5S8 9 10 10", "M0 0C1 2 3 4 5 5C7 6 8 9 10 10");
+    p_is("M0 0c1 2 3 4 5 5s3 4 5 5", "M0 0C1 2 3 4 5 5C7 6 8 9 10 10");
+    p_is("M0 0C1 2 3 4 5 5S8 9 10 10 12 12 20 20", "M0 0C1 2 3 4 5 5C7 6 8 9 10 10C12 11 12 12 20 20");
+    p_is("M1 1S2 3 4 5", "M1 1C1 1 2 3 4 5");
+    p_is("M0 0L1 1S2 3 4 5", "M0 0L1 1C1 1 2 3 4 5");
+    p_is("M0 0Q5 0 6 6S7 8 9 9", "M0 0Q5 0 6 6C6 6 7 8 9 9");
+    p_is("M0 0Q1 2 4 4T8 8", "M0 0Q1 2 4 4Q7 6 8 8");
+    p_is("M0 0Q1 2 4 4t4 4", "M0 0Q1 2 4 4Q7 6 8 8");
+    p_is("M0 0Q1 2 4 4T8 8 12 12", "M0 0Q1 2 4 4Q7 6 8 8Q9 10 12 12");
+    p_is("M1 1T2 3", "M1 1Q1 1 2 3");
+    p_is("M0 0L1 1T2 3", "M0 0L1 1Q1 1 2 3");
+    p_is("M0 0C1 0 2 0 3 3T5 5", "M0 0C1 0 2 0 3 3Q3 3 5 5");
+    p_is("M0 0Q1 2 4 4zT8 8", "M0 0Q1 2 4 4ZM0 0Q0 0 8 8");
+}
+
+fn t_grammar() {
+    p_is("  M 1 , 2 L\t3\n4 ", "M1 2L3 4");
+    p_is("M1,2L3,4", "M1 2L3 4");
+    p_is("M1-2L-3-4", "M1 -2L-3 -4");
+    p_is("M+1+2+3+4", "M1 2L3 4");
+    p_is("M.5.5.25.25", "M0.5 0.5L0.25 0.25");
+    p_is("M1e1-1e1L1E-1 2e+0", "M10 -10L0.1 2");
+    p_is("M1 2,3 4,5 6", "M1 2L3 4L5 6");
+    p_is("M1 2L3 4,L5 6", "M1 2L3 4L5 6");
+    p_is("", "");
+    p_is("  ", "");
+    # Up to the last command that is whole
+    p_is("M1 2L3 4L5", "M1 2L3 4");
+    p_is("M1 2L3 4 5", "M1 2L3 4");
+    p_is("M1 2L3 4L", "M1 2L3 4");
+    p_is("M1 2L3 4X5 6L7 8", "M1 2L3 4");
+    p_is("M1 2L3 4L5 6x", "M1 2L3 4L5 6");
+    p_is("M1 2L3 4#L5 6", "M1 2L3 4");
+    p_is("M1 2L3,,4", "M1 2");
+    p_is("M1 2C3 4 5 6 7", "M1 2");
+    p_is("M1 2L3 4z5 6", "M1 2L3 4Z");
+    p_is("M1 2L3. 4", "M1 2");
+    p_is("L1 2", "");
+    p_is("z", "");
+    p_is("1 2", "");
+    p_is(",M1 2L3 4", "");
+    p_is("M", "");
+    p_is("M1", "");
+    p_is("M1 2e", "M1 2");
+}
+
+# How far the points of the curves are from the circle or ellipse that they should lie on, in millionths of its radius,
+# and that they go the right way, by the angle that they cover: in tenths of a degree
+fn a_around(cx: f64, cy: f64, rx: f64, ry: f64, angle, name): i64 {
+    var p: *f64 = _rkc_floats(load64(&b + RKC_B_POINTS + RKC_L_AT));
+    var verbs = load64(&b + RKC_B_VERBS + RKC_L_AT);
+    var worst: f64 = 0.0;
+    var turned: f64 = 0.0;
+    var at = 1;
+    for (var i = 1; i < load64(&b + RKC_B_VERBS + RKC_L_USED); i += 1) {
+        if (load8(verbs + i) != RKC_CUBIC) { return assert_eq(load8(verbs + i), RKC_CUBIC, name); }
+        var v: *f64 = _rkc_floats(load64(&b + RKC_B_POINTS + RKC_L_AT) + at * 16 - 16);
+        var lx: f64 = 0.0;
+        var ly: f64 = 0.0;
+        for (var k = 0; k <= 32; k += 1) {
+            var x, y = _rkc_curve_at(v, 4, f64_from(k) / 32.0);
+            x = (x - cx) / rx;
+            y = (y - cy) / ry;
+            var d: f64 = f64_sqrt(x * x + y * y) - 1.0;
+            if (d < 0.0) { d = -d; }
+            if (d > worst) { worst = d; }
+            if (k > 0) { turned = turned + lx * y - ly * x; }
+            lx = x;
+            ly = y;
+        }
+        at = at + 3;
+    }
+    if (worst > 0.00001) { return assert_eq(f64_to(worst * 1000000.0), 0, name); }
+    return t_near(f64_to(f64_floor(turned * 572.9577951 + 0.5)), angle, 2, name);
+}
+
+fn a_path(s): i64 {
+    p_begin();
+    var n = strlen(s);
+    var p = t_at_wall(s, n);
+    return _rkc_b_path(&b, p, p + n);
+}
+
+fn t_arcs() {
+    # The four ways from (10, 0) to (0, 10) with a radius of 10: two circles, and each both ways
+    a_path("M10 0A10 10 0 0 1 0 10");
+    a_around(0.0, 0.0, 10.0, 10.0, 900, "small, with the clock: about (0, 0)");
+    a_path("M10 0A10 10 0 1 0 0 10");
+    a_around(0.0, 0.0, 10.0, 10.0, 0 - 2700, "large, against it: about (0, 0)");
+    a_path("M10 0A10 10 0 0 0 0 10");
+    a_around(10.0, 10.0, 10.0, 10.0, 0 - 900, "small, against it: about (10, 10)");
+    a_path("M10 0A10 10 0 1 1 0 10");
+    a_around(10.0, 10.0, 10.0, 10.0, 2700, "large, with the clock: about (10, 10)");
+    a_path("m10 0a10 10 0 0 1-10 10");
+    a_around(0.0, 0.0, 10.0, 10.0, 900, "relative");
+    a_path("M10 0a10 10 0 01-10 10");
+    a_around(0.0, 0.0, 10.0, 10.0, 900, "flags with nothing between them");
+    a_path("M10 0a10 10 0 0,1,-10,10");
+    a_around(0.0, 0.0, 10.0, 10.0, 900, "flags with commas");
+    a_path("M10 0A-10-10 0 0 1 0 10");
+    a_around(0.0, 0.0, 10.0, 10.0, 900, "negative radii count without their sign");
+    a_path("M10 0A1 1 0 0 1-10 0");
+    a_around(0.0, 0.0, 10.0, 10.0, 1800, "radii that are too small grow until they reach");
+    a_path("M10 0A2 1 0 0 1-10 0");
+    a_around(0.0, 0.0, 10.0, 5.0, 1800, "and keep their shape");
+    a_path("M20 0A20 10 0 0 1 0 10");
+    a_around(0.0, 0.0, 20.0, 10.0, 900, "an ellipse");
+    a_path("M0 20A20 10 90 0 1-10 0");
+    a_around(0.0, 0.0, 10.0, 20.0, 900, "one that is turned");
+    a_path("M10 0A10 10 0 1 1 9.9999 -0.0447");
+    a_around(0.0, 0.0, 10.0, 10.0, 3597, "nearly all around");
+    a_path("M10 0A10 10 0 0 1 9.9999 0.0447");
+    a_around(0.0, 0.0, 10.0, 10.0, 3, "hardly any way");
+    a_path("M10 0A10 10 0 0 1 0 10 10 10 0 0 1-10 0");
+    a_around(0.0, 0.0, 10.0, 10.0, 1800, "two after one letter");
+    # The end is where it was asked for, to the last bit.
+    a_path("M1 2A3 4 5 0 1 .1 .7");
+    var x: f64 = load64(&b + RKC_B_X);
+    var y: f64 = load64(&b + RKC_B_Y);
+    assert_eq((x == 0.1) && (y == 0.7), 1, "an arc ends where it should, to the last bit");
+    p_is("M1 2A0 5 0 0 1 5 6", "M1 2L5 6");
+    p_is("M1 2A5 0 0 0 1 5 6", "M1 2L5 6");
+    p_is("M1 2A5 5 0 0 1 1 2L3 4", "M1 2L3 4");
+    p_is("M1 2L3 4A5 5 0 2 1 9 9", "M1 2L3 4");
+    p_is("M1 2L3 4A5 5 0 0 1 9", "M1 2L3 4");
+    p_is("M1 2L3 4A5 5 0 0", "M1 2L3 4");
+}
+
+fn t_shapes() {
+    p_begin();
+    _rkc_b_rect(&b, 1.0, 2.0, 10.0, 20.0, 0.0, 0.0);
+    assert_eq(streq(p_words(), "M1 2L11 2L11 22L1 22Z"), 1, "a rectangle, from its corner and with the clock");
+    p_begin();
+    _rkc_b_rect(&b, 0.0, 0.0, 10.0, 20.0, 0.0, 3.0);
+    assert_eq(streq(p_words(), "M0 0L10 0L10 20L0 20Z"), 1, "one radius of 0 is no round corner");
+    p_begin();
+    _rkc_b_rect(&b, 0.0, 0.0, 10.0, 20.0, 2.0, 3.0);
+    var p: *f64 = _rkc_floats(load64(&b + RKC_B_POINTS + RKC_L_AT));
+    assert_eq((p[0] == 2.0) && (p[1] == 0.0), 1, "a round one begins after its first corner");
+    assert_eq(load64(&b + RKC_B_VERBS + RKC_L_USED), 2 + 4 + 8, "with four lines, and each corner in two curves");
+    p_begin();
+    _rkc_b_rect(&b, 0.0, 0.0, 20.0, 20.0, 99.0, 99.0);
+    p = _rkc_floats(load64(&b + RKC_B_POINTS + RKC_L_AT));
+    assert_eq((p[0] == 10.0) && (p[1] == 0.0), 1, "no radius is more than half a side");
+    p_begin();
+    _rkc_b_ellipse(&b, 5.0, 6.0, 20.0, 10.0);
+    store64(&b + RKC_B_VERBS + RKC_L_USED, load64(&b + RKC_B_VERBS + RKC_L_USED) - 1);
+    a_around(5.0, 6.0, 20.0, 10.0, 3600, "a whole ellipse");
+    var box: *f64 = _rkc_floats(&b + RKC_B_BOX);
+    var off: f64 = (box[0] + 15.0) * (box[0] + 15.0) + (box[1] + 4.0) * (box[1] + 4.0);
+    off = off + (box[2] - 25.0) * (box[2] - 25.0) + (box[3] - 16.0) * (box[3] - 16.0);
+    assert_eq(off < 0.000000000000000001, 1, "and its box");
+}
+
+fn t_points() {
+    p_begin();
+    assert_eq(_rkc_b_points(&b, "1 2,3 4 , 5-6x7 8", "1 2,3 4 , 5-6x7 8" + 17), 3, "three points, and a fault");
+    assert_eq(streq(p_words(), "M1 2L3 4L5 -6"), 1, "what stands before the fault");
+    p_begin();
+    var s = t_at_wall("1 2 3", 5);
+    assert_eq(_rkc_b_points(&b, s, s + 5), 1, "a number without its second");
+    p_begin();
+    assert_eq(_rkc_b_points(&b, s, s), 0, "none");
+}
+
+# ---- whether an outline crosses itself ----
+
+# The answer that is kept for the first shape of an svg with `inner`
+fn o_simple(inner, want): i64 {
+    var d = t_svg(inner);
+    var got = load64(load64(d + RKC_D_OPS + RKC_L_AT) + RKC_O_SIMPLE);
+    rkc_free(d);
+    return assert_eq(got, want, inner);
+}
+
+fn t_simple() {
+    o_simple("<rect width='9' height='9' rx='3'/>", 1);
+    o_simple("<circle r='9'/>", 1);
+    o_simple("<ellipse rx='9' ry='4'/>", 1);
+    o_simple("<path d='M0 0H9V9H0z'/>", 1);
+    o_simple("<path d='M0 0H9V9H0'/>", 1);
+    o_simple("<path d='M0 9H9V0H0z'/>", 1);
+    o_simple("<polygon points='0 0 9 0 9 9 5 2 0 9'/>", 1);
+    o_simple("<path d='M0 0C0 9 9 9 9 0z'/>", 1);
+    o_simple("<path d='M0 0Q5 9 9 0z'/>", 1);
+    o_simple("<path d='M0 0H9V9H0zM20 0H29V9H20z'/>", 1);
+    # A hole that goes the other way around, an island in it, and two of each
+    o_simple("<path d='M0 0H30V30H0zM5 5V25H25V5z'/>", 1);
+    o_simple("<path d='M0 0H30V30H0zM5 5V25H25V5zM9 9H12V12H9z'/>", 1);
+    o_simple("<path d='M0 0H9V9H0zM3 3V6H6V3zM20 0H29V9H20zM23 3V6H26V3z'/>", 1);
+    # A line that begins and ends on itself has no area and is in nobody's way.
+    o_simple("<path d='M0 0H9V9H0zM5 5H6'/>", 1);
+    # Steps that miss the beginning by rounding
+    o_simple("<path d='M0 0H9V9H.0001V-.0001z'/>", 1);
+    o_simple("<path d='M0 0H9V9H.1V-.1z'/>", 0);
+    # A line that is on both sides of another one made longer, and does not reach it
+    o_simple("<path d='M0 0L10 10 2 28 16 30 9 4z'/>", 1);
+    # Crossing, touching, and going around twice
+    o_simple("<path d='M0 0L9 9H0L9 0z'/>", 0);
+    o_simple("<path d='M8 1L12 15 1 6H15L4 15z'/>", 0);
+    o_simple("<path d='M0 0H9V9H0zM5 5H15V15H5z'/>", 0);
+    o_simple("<path d='M0 0H9V9H0zM9 0H18V9H9z'/>", 0);
+    o_simple("<path d='M0 0H9V9H0zM9 9H18V18H9z'/>", 0);
+    o_simple("<path d='M0 0H9V9H0zM0 0H9V9H0z'/>", 0);
+    o_simple("<path d='M0 0H30V30H0zM5 5H25V25H5z'/>", 0);
+    o_simple("<path d='M0 0H9V9H0zM20 0V9H29V0z'/>", 0);
+    o_simple("<path d='M0 0H30V30H0zM5 5V25H25V5zM9 9V12H12V9z'/>", 0);
+    o_simple("<path d='M0 0C20 20 -10 20 9 0z'/>", 0);
+    o_simple("<path d='M0 0H9V5H0V3H9z'/>", 0);
+    # More lines than anyone looks at
+    store8(t_text, 0);
+    t_add("<svg><path d='M0 0");
+    for (var i = 0; i < 4990; i += 1) { t_add("v1h1"); }
+    t_add("V0z'/><path d='M0 0");
+    for (var i = 0; i < 10001; i += 1) { t_add("v1h1"); }
+    t_add("V0z'/></svg>");
+    var d = t_read(t_text);
+    var o = load64(d + RKC_D_OPS + RKC_L_AT);
+    assert_eq(load64(o + RKC_O_SIMPLE), 1, "a stair of 10,000 lines");
+    assert_eq(load64(o + RKC_O_SIZE + RKC_O_SIMPLE), 0, "and one of 20,000");
+    rkc_free(d);
+}
+
+# A length times 1,000
+fn o_length(inner, want): i64 {
+    var d = t_svg(inner);
+    var n = load64(d + RKC_B_VERBS + RKC_L_USED);
+    var l: f64 = _rkc_length_of(load64(d + RKC_B_VERBS + RKC_L_AT), n, load64(d + RKC_B_POINTS + RKC_L_AT));
+    rkc_free(d);
+    return t_near(f64_to(l * 1000.0 + 0.5), want, want / 2000, inner);
+}
+
+fn t_lengths() {
+    o_length("<path stroke='red' d='M1 1H4V5'/>", 7000);
+    o_length("<path stroke='red' d='M1 1H4V5z'/>", 12000);
+    o_length("<path stroke='red' d='M1 1H4M9 9V10'/>", 4000);
+    o_length("<circle r='10'/>", 62832);
+    # A parabola: sqrt(2) + asinh(1)
+    o_length("<path stroke='red' d='M0 0Q1 0 2 2'/>", 2958);
+}
+
+fn main() {
+    t_begin();
+    t_commands();
+    t_smooth();
+    t_grammar();
+    t_arcs();
+    t_shapes();
+    t_points();
+    t_simple();
+    t_lengths();
+    return t_end();
+}
+var ec = main();
+sys_exit_group(ec);

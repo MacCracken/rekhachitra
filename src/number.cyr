@@ -1,0 +1,173 @@
+# number.cyr — numbers and lengths as SVG writes them: in paths without a blank where none is needed ("-.5.5-1e2"), in
+# attributes with a unit. Everything is f64 from here to the last step of drawing (ADR 002).
+#
+# Each of these reads at `p`, never at or past `end`, and answers with the place after what it read, or 0 when there is
+# none there.
+
+const _RKC_MOST = 340282346638528860000000000000000000000.0;   # the largest f32: browsers end there
+var _rkc_tens: f64[23] = {
+    1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0, 1000000.0, 10000000.0, 100000000.0, 1000000000.0, 10000000000.0,
+    100000000000.0, 1000000000000.0, 10000000000000.0, 100000000000000.0, 1000000000000000.0, 10000000000000000.0,
+    100000000000000000.0, 1000000000000000000.0, 10000000000000000000.0, 100000000000000000000.0,
+    1000000000000000000000.0, 10000000000000000000000.0
+};
+
+fn _rkc_digit(c): i64 { return (c >= 48) && (c <= 57); }
+
+fn _rkc_skip(p, end): i64 {
+    while (p < end) {
+        if (_rkc_blank(load8(p)) == 0) { break; }
+        p = p + 1;
+    }
+    return p;
+}
+
+# Past blanks, and one comma among them.
+fn _rkc_gap(p, end): i64 {
+    p = _rkc_skip(p, end);
+    if (p < end) { if (load8(p) == 44) { p = _rkc_skip(p + 1, end); } }
+    return p;
+}
+
+# A number: a sign, digits, a point with digits after it, an exponent. An `e` that no digit follows is not part of it,
+# so that "2em" is a 2.
+fn _rkc_number(p, end): (i64, f64) {
+    var at = p;
+    var neg = 0;
+    if (p < end) {
+        var s = load8(p);
+        if (s == 45) { neg = 1; p = p + 1; } elif (s == 43) { p = p + 1; }
+    }
+    var m = 0;                 # up to 18 digits of it
+    var n = 0;                 # digits in m, without zeros before them
+    var seen = 0;
+    var ten = 0;               # the value is m times 10 to this power,
+    var over = 0;              # and to this one more for digits before the point that m has no room for
+    while (p < end) {
+        var c = load8(p);
+        if (_rkc_digit(c) == 0) { break; }
+        seen = 1;
+        if (n < 18) { m = m * 10 + c - 48; if (m > 0) { n = n + 1; } } else { n = n + 1; over = over + 1; }
+        p = p + 1;
+    }
+    if (p + 1 < end) {
+        if ((load8(p) == 46) && (_rkc_digit(load8(p + 1)) == 1)) {
+            p = p + 1;
+            seen = 1;
+            while (p < end) {
+                var d = load8(p);
+                if (_rkc_digit(d) == 0) { break; }
+                if (n < 18) { m = m * 10 + d - 48; ten = ten - 1; if (m > 0) { n = n + 1; } } else { n = n + 1; }
+                p = p + 1;
+            }
+        }
+    }
+    if (seen == 0) { return (0, 0.0); }
+    if (p + 1 < end) {
+        if ((load8(p) | 32) == 101) {
+            var q = p + 1;
+            var es = load8(q);
+            if (((es == 45) || (es == 43)) && (q + 1 < end)) { q = q + 1; }
+            if (_rkc_digit(load8(q)) == 1) {
+                var e = 0;
+                while (q < end) {
+                    if (_rkc_digit(load8(q)) == 0) { break; }
+                    if (e < 100000) { e = e * 10 + load8(q) - 48; }
+                    q = q + 1;
+                }
+                if (es == 45) { e = 0 - e; }
+                ten = ten + e;
+                p = q;
+            }
+        }
+    }
+    var v: f64 = 0.0;
+    # It is below 10 to the power of `most`. What is under 1e-60 is never seen, and near the least f64 that there is one
+    # number takes as long to read as seven hundred others.
+    var most = n + ten + over;
+    if (n > 18) { most = 18 + ten + over; }
+    if ((m == 0) || (most <= 0 - 60)) { return (p, v); }
+    if ((n <= 18) && (ten == 0)) {
+        v = f64_from(m);
+        if (neg == 1) { v = -v; }
+    } elif ((n <= 18) && (m <= 9007199254740992) && (ten >= 0 - 22) && (ten <= 22)) {
+        # Both are exact, so that the one operation rounds once.
+        v = f64_from(m);
+        if (ten < 0) { v = v / _rkc_tens[0 - ten]; } else { v = v * _rkc_tens[ten]; }
+        if (neg == 1) { v = -v; }
+    } else {
+        v = f64_parse_n(at, p - at);
+    }
+    if (v > _RKC_MOST) { v = _RKC_MOST; }
+    if (v < -_RKC_MOST) { v = -_RKC_MOST; }
+    return (p, v);
+}
+
+enum RkcUnit { RKC_U_NONE = 0; RKC_U_LENGTH = 1; RKC_U_PERCENT = 2; }
+
+# What an em and a rem are at the element that is being read, in pixels, and how many percentages there were so far: a
+# file that says no size of its own has to be read again when it is drawn, if there is one (read.cyr).
+var _rkc_em: f64 = 16.0;
+var _rkc_rem: f64 = 16.0;
+var _rkc_percents = 0;
+
+# The bytes at `p` are the word `w` of `n` letters, in capitals or not.
+fn _rkc_is(p, end, w, n): i64 {
+    if (p + n > end) { return 0; }
+    for (var i = 0; i < n; i += 1) {
+        var c = load8(p + i);
+        if ((c >= 65) && (c <= 90)) { c = c + 32; }
+        if (c != load8(w + i)) { return 0; }
+    }
+    return 1;
+}
+
+# A number with its unit: the place after it, the value in CSS pixels or in percent, and which of them (RkcUnit: a
+# number without a unit is RKC_U_NONE, and in pixels). An unknown unit is no length. An ex is half an em.
+fn _rkc_length(p, end): (i64, f64, i64) {
+    var q, v = _rkc_number(p, end);
+    if (q == 0) { return (0, 0.0, 0); }
+    if (q >= end) { return (q, v, RKC_U_NONE); }
+    var c = load8(q) | 32;
+    if (load8(q) == 37) {
+        _rkc_percents = _rkc_percents + 1;
+        return (q + 1, v, RKC_U_PERCENT);
+    }
+    if ((c < 97) || (c > 122)) { return (q, v, RKC_U_NONE); }
+    var n = 0;
+    while (q + n < end) {
+        var k = load8(q + n) | 32;
+        if ((k < 97) || (k > 122)) { break; }
+        n = n + 1;
+    }
+    if (n == 1) { if (c == 113) { return (q + 1, v * 96.0 / 101.6, RKC_U_LENGTH); } }
+    if (n == 2) {
+        if (_rkc_is(q, end, "px", 2) == 1) { return (q + 2, v, RKC_U_LENGTH); }
+        if (_rkc_is(q, end, "pt", 2) == 1) { return (q + 2, v * 4.0 / 3.0, RKC_U_LENGTH); }
+        if (_rkc_is(q, end, "mm", 2) == 1) { return (q + 2, v * 96.0 / 25.4, RKC_U_LENGTH); }
+        if (_rkc_is(q, end, "cm", 2) == 1) { return (q + 2, v * 96.0 / 2.54, RKC_U_LENGTH); }
+        if (_rkc_is(q, end, "in", 2) == 1) { return (q + 2, v * 96.0, RKC_U_LENGTH); }
+        if (_rkc_is(q, end, "pc", 2) == 1) { return (q + 2, v * 16.0, RKC_U_LENGTH); }
+        if (_rkc_is(q, end, "em", 2) == 1) { return (q + 2, v * _rkc_em, RKC_U_LENGTH); }
+        if (_rkc_is(q, end, "ex", 2) == 1) { return (q + 2, v * _rkc_em * 0.5, RKC_U_LENGTH); }
+    }
+    if (_rkc_is(q, end, "rem", 3) == 1) { if (n == 3) { return (q + 3, v * _rkc_rem, RKC_U_LENGTH); } }
+    return (0, 0.0, 0);
+}
+
+# The bytes at `p` are one of the words in `list`, which stand in it with a `|` between them: its length, or 0. What
+# follows it at `p` is no letter.
+fn _rkc_one_of(p, end, list): i64 {
+    while (load8(list) != 0) {
+        var n = 0;
+        while ((load8(list + n) != 124) && (load8(list + n) != 0)) { n = n + 1; }
+        if (_rkc_is(p, end, list, n) == 1) {
+            if (p + n == end) { return n; }
+            var c = load8(p + n) | 32;
+            if ((c < 97) || (c > 122)) { return n; }
+        }
+        list = list + n;
+        if (load8(list) == 124) { list = list + 1; }
+    }
+    return 0;
+}

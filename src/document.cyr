@@ -1,0 +1,541 @@
+# document.cyr — from the file to a list of what is to be painted, in order. Everything that does not depend on the size
+# is settled here: outlines, transforms, looks, and which groups need a layer of their own. Drawing (draw.cyr) reads the
+# list and nothing else, so the file's bytes may go.
+
+enum RkcDoc {
+    RKC_D_ALLOC = 0;           # an outline being made stands first (RkcBuild), with the verbs and points of all
+    RKC_D_DASHES = 144;        # RkcList of RkcDash
+    RKC_D_OPS = 168;           # RkcList of RkcOp
+    RKC_D_LOOKS = 192;         # RkcList of RkcLook
+    RKC_D_MATRICES = 216;      # RkcList of six f64
+    RKC_D_CLIPS = 240;         # RkcList of RkcClip: inner <svg> that cut off
+    RKC_D_TEXT = 264;          # RkcList: the names of what was passed over, each with a 0 after it
+    RKC_D_NAMES = 288;         # RkcList of a place in that and a count
+    RKC_D_W = 312;             # f64: the document's own size
+    RKC_D_H = 320;
+    RKC_D_SAID = 328;          # RKC_SAID_*
+    RKC_D_VIEW = 336;          # x y w h of viewBox, f64
+    RKC_D_ASPECT = 368;        # an RkcAspect
+    RKC_D_TURN = 376;          # `transform` of the outermost <svg>, which turns the whole picture about its middle
+    RKC_D_TURNED = 424;
+    RKC_D_NOTHING = 432;       # 1: a viewBox without an area, by which nothing is drawn
+    RKC_D_PATIENCE = 440;      # work that one draw may do, or 0: see rkc_patience
+    RKC_D_SRC = 448;           # the file, when it has to be read again for another size, and its bytes
+    RKC_D_SRC_N = 456;
+    RKC_D_GROUND = 464;        # `background` of the outermost <svg>, as RKC_LK_FILL_PAINT, and its alpha, f64
+    RKC_D_GROUND_ALPHA = 472;
+    RKC_D_SIZE = 480;
+}
+
+# @public — what rkc_said answers: which of them the file gave.
+enum RkcSaid { RKC_SAID_WIDTH = 1; RKC_SAID_HEIGHT = 2; RKC_SAID_VIEWBOX = 4; }
+
+# preserveAspectRatio: 0..2 across, 0..2 down times 4, and these
+enum RkcAspect { RKC_ASPECT_MID = 5; RKC_ASPECT_SLICE = 16; RKC_ASPECT_NONE = 32; }
+
+enum RkcOpKind {
+    RKC_OP_NOTHING = 0;
+    RKC_OP_SHAPE = 1;
+    RKC_OP_GROUP = 2;          # what follows is painted by itself, and then laid on with an opacity
+    RKC_OP_END = 3;
+}
+
+enum RkcOp {
+    RKC_O_KIND = 0;
+    RKC_O_VERB = 8;            # the first in the list of verbs, and how many. Of a group: where it stands in the file
+    RKC_O_VERBS = 16;
+    RKC_O_POINT = 24;          # the first point. Of a group: where its end stands in the list
+    RKC_O_LOOK = 32;           # in RKC_D_LOOKS, in bytes. Of a group: its opacity, f64
+    RKC_O_MATRIX = 40;         # in RKC_D_MATRICES, in bytes
+    RKC_O_CLIP = 48;           # in RKC_D_CLIPS, in bytes, or -1
+    RKC_O_BOX = 56;            # x0 y0 x1 y1 of what it paints, f64, in the units of the outermost <svg>
+    RKC_O_FIXED = 88;          # 1: a stroke in it that does not grow with the picture stands out of that box
+    RKC_O_PLAIN = 96;          # 1: no piece of its stroke lies over another: see draw.cyr
+    RKC_O_SIMPLE = 104;        # 1: its outline nowhere crosses or touches itself: see simple.cyr
+    RKC_O_SIZE = 112;
+}
+
+enum RkcLook {
+    RKC_LK_FILL_PAINT = 0;      # 0xRRGGBB, RKC_INK or RKC_NO_PAINT
+    RKC_LK_FILL_ALPHA = 8;      # f64, everything in it
+    RKC_LK_FILL_RULE = 16;
+    RKC_LK_STROKE_PAINT = 24;
+    RKC_LK_STROKE_ALPHA = 32;
+    RKC_LK_WIDTH = 40;          # f64
+    RKC_LK_CAP = 48;
+    RKC_LK_JOIN = 56;
+    RKC_LK_LIMIT = 64;          # f64: of the miter
+    RKC_LK_DASH = 72;           # the first RkcDash, and how many
+    RKC_LK_DASH_N = 80;
+    RKC_LK_DASH_FROM = 88;      # f64
+    RKC_LK_STROKE_FIRST = 96;
+    RKC_LK_CRISP = 104;
+    RKC_LK_FIXED = 112;
+    RKC_LK_DASH_PC = 120;       # f64: what one percent in the pattern is
+    RKC_LK_DASH_UNIT = 128;     # f64: what one unit in it and in DASH_FROM is, by `pathLength`
+    RKC_LK_SIZE = 136;
+}
+
+# A box, in the units that its transform takes to those of the outermost <svg>
+enum RkcClip { RKC_I_BOX = 0; RKC_I_MATRIX = 32; RKC_I_UP = 80; RKC_I_SIZE = 88; }
+
+enum RkcMode { RKC_M_PAINT = 0; RKC_M_LEAF = 1; RKC_M_SKIP = 2; }
+
+enum RkcFrame {
+    RKC_F_MODE = 0;
+    RKC_F_ELEM = 8;
+    RKC_F_STYLE = 16;
+    RKC_F_MATRIX = 216;
+    RKC_F_VIEW_W = 264;        # what percentages are of
+    RKC_F_VIEW_H = 272;
+    RKC_F_GROUP = 280;         # the group it opened in the list, or -1
+    RKC_F_PARTS = 288;         # fills, strokes and groups painted in it
+    RKC_F_CLIP = 296;
+    RKC_F_BOX = 304;
+    RKC_F_BOXED = 336;
+    RKC_F_FIXED = 344;
+    RKC_F_CHOSEN = 352;        # a <switch> that has its child
+    RKC_F_SIZE = 360;
+}
+
+# What is needed while a file is read, and not after it
+enum RkcRead {
+    RKC_R_XML = 0;
+    RKC_R_DOC = 184;
+    RKC_R_FRAMES = 192;
+    RKC_R_COUNT = 200;         # elements
+    RKC_R_IDS = 208;           # RkcList of a hash and an element, of what can be named and is not here
+    RKC_R_REFS = 232;          # RkcList of hashes that something painted names
+    RKC_R_VALUES = 256;        # address and length of each attribute of this element, by RkcProp
+    RKC_R_CSS = 1280;          # 1 where the value is from `style`
+    RKC_R_WANT_W = 1792;       # f64: the size it is read for, where the file says none. 0: 300 x 150.
+    RKC_R_WANT_H = 1800;
+    RKC_R_GROUND = 1808;       # the colour behind everything, as RKC_T_FILL
+    RKC_R_LINES = 1816;        # RkcLists of simple.cyr
+    RKC_R_PARTS = 1840;
+    RKC_R_ORDER = 1864;
+    RKC_R_MEET = 1888;         # how often it may still look at two lines
+    RKC_R_SIZE = 1896;
+}
+#assert RKC_P_COUNT <= 64;
+#assert RKC_F_STYLE + RKC_T_SIZE == RKC_F_MATRIX;
+
+# ---- what was passed over ----
+
+# One more of the name p[0..n), with `tail` after it. 1, or 0 when there was no memory.
+fn _rkc_note(d, p, n, tail): i64 {
+    if (n > 60) { n = 60; }
+    var tn = strlen(tail);
+    var names = d + RKC_D_NAMES;
+    var have = load64(names + RKC_L_USED) / 16;
+    var at = load64(names + RKC_L_AT);
+    var text = load64(d + RKC_D_TEXT + RKC_L_AT);
+    if (have > RKC_MAX_NAMES) {
+        store64(at + RKC_MAX_NAMES * 16 + 8, load64(at + RKC_MAX_NAMES * 16 + 8) + 1);
+        return 1;
+    }
+    for (var i = 0; i < have; i += 1) {
+        var s = text + load64(at + i * 16);
+        if (strlen(s) == n + tn) {
+            if ((memeq(s, p, n) == 1) && (memeq(s + n, tail, tn) == 1)) {
+                store64(at + i * 16 + 8, load64(at + i * 16 + 8) + 1);
+                return 1;
+            }
+        }
+    }
+    if (have == RKC_MAX_NAMES) { p = "..."; n = 3; tn = 0; }
+    var a = load64(d + RKC_D_ALLOC);
+    var to = _rkc_room(a, d + RKC_D_TEXT, n + tn + 1);
+    var e = _rkc_room(a, names, 16);
+    if ((to == 0) || (e == 0)) { return 0; }
+    memcpy(to, p, n);
+    memcpy(to + n, tail, tn);
+    store8(to + n + tn, 0);
+    store64(e, load64(d + RKC_D_TEXT + RKC_L_USED));
+    store64(e + 8, 1);
+    store64(d + RKC_D_TEXT + RKC_L_USED, load64(d + RKC_D_TEXT + RKC_L_USED) + n + tn + 1);
+    store64(names + RKC_L_USED, load64(names + RKC_L_USED) + 16);
+    return 1;
+}
+
+# Functions that are here, those that a browser knows wherever they stand in a value, and its units that are not here
+var _RKC_HERE = "url|rgb|rgba|hsl|hsla|matrix|translate|translatex|translatey|scale|scalex|scaley|rotate|skew|skewx|"
+    + "skewy";
+var _RKC_ANYWHERE = "var|env|calc|min|max|clamp|round|mod|rem|abs|sign|sin|cos|tan|asin|acos|atan|atan2|pow|sqrt|"
+    + "hypot|log|exp|attr|translate3d|translatez|scale3d|scalez|rotate3d|rotatex|rotatey|rotatez|matrix3d|perspective";
+var _RKC_UNITS = "vw|vh|vi|vb|vmin|vmax|svw|svh|svi|svb|svmin|svmax|lvw|lvh|lvi|lvb|lvmin|lvmax|dvw|dvh|dvi|dvb|dvmin|"
+    + "dvmax|ch|cap|ic|lh|rex|rch|rcap|ric|rlh|cqw|cqh|cqi|cqb|cqmin|cqmax";
+
+# A value that could not be read: what in it a browser knows is noted, functions as `var()`, and units as `vw`. What is
+# only written wrongly is not, but for an unknown function that the value begins with: that may be a new one. 0: no
+# memory.
+fn _rkc_note_value(d, p, end): i64 {
+    var first = p;
+    while (p < end) {
+        var c = load8(p);
+        var l = c | 32;
+        if ((_rkc_digit(c) == 1) || (c == 46)) {
+            var q, v = _rkc_number(p, end);
+            if (q == 0) { p = p + 1; continue; }
+            var u = _rkc_one_of(q, end, _RKC_UNITS);
+            if (u > 0) { if (_rkc_note(d, q, u, "") == 0) { return 0; } }
+            p = q + u;
+            continue;
+        }
+        if ((l < 97) || (l > 122)) { p = p + 1; continue; }
+        var n = 0;
+        while (p + n < end) {
+            c = load8(p + n);
+            l = c | 32;
+            if (((l < 97) || (l > 122)) && (c != 45) && (_rkc_digit(c) == 0)) { break; }
+            n = n + 1;
+        }
+        var ok = 1;
+        if (_rkc_one_of(p, end, "context-fill|context-stroke") == n) { ok = _rkc_note(d, p, n, ""); }
+        if (p + n < end) {
+            if (load8(p + n) == 40) {
+                var known = _rkc_one_of(p, end, _RKC_ANYWHERE) == n;
+                if (p == first) { known = _rkc_one_of(p, end, _RKC_HERE) != n; }
+                if (known == 1) { ok = _rkc_note(d, p, n, "()"); }
+                if (_rkc_is(p, end, "url", n) == 1) { return ok; }
+            }
+        }
+        if (ok == 0) { return 0; }
+        p = p + n;
+    }
+    return 1;
+}
+
+# A word for the list, or 0 when there is no memory
+fn _rkc_push(a, l, v): i64 {
+    var to = _rkc_room(a, l, 8);
+    if (to == 0) { return 0; }
+    store64(to, v);
+    store64(l + RKC_L_USED, load64(l + RKC_L_USED) + 8);
+    return 1;
+}
+
+# Something painted names the id with this hash.
+fn _rkc_ref(r, hash): i64 {
+    var l = r + RKC_R_REFS;
+    var n = load64(l + RKC_L_USED);
+    if (n > 0) { if (load64(load64(l + RKC_L_AT) + n - 8) == hash) { return 1; } }
+    return _rkc_push(load64(r + RKC_X_ALLOC), l, hash);
+}
+
+# At the end: what the names stand for. One that is nowhere in the file is missing from nothing. The ids are put in
+# order and not into a table, for a stranger can choose them so that they all meet in one corner of that.
+fn _rkc_resolve(r): i64 {
+    var ids = load64(r + RKC_R_IDS + RKC_L_AT);
+    var n = load64(r + RKC_R_IDS + RKC_L_USED) / 16;
+    var refs = load64(r + RKC_R_REFS + RKC_L_AT);
+    var m = load64(r + RKC_R_REFS + RKC_L_USED) / 8;
+    if ((n == 0) || (m == 0)) { return 1; }
+    var a = load64(r + RKC_X_ALLOC);
+    var t = _rkc_take(a, n * 16);
+    if (t == 0) { return 0; }
+    ids = _rkc_sort(ids, t, n);
+    var ok = 1;
+    for (var i = 0; i < m; i += 1) {
+        var h = load64(refs + i * 8);
+        # The first one that is not before it: of two with the same id the earlier in the file
+        var lo = 0;
+        var hi = n;
+        while (lo < hi) {
+            var mid = (lo + hi) / 2;
+            if (load64(ids + mid * 16) < h) { lo = mid + 1; } else { hi = mid; }
+        }
+        if (lo == n) { continue; }
+        if (load64(ids + lo * 16) != h) { continue; }
+        var name = "linearGradient";
+        var e = load64(ids + lo * 16 + 8);
+        if (e == RKC_E_RADIAL) { name = "radialGradient"; }
+        if (e == RKC_E_PATTERN) { name = "pattern"; }
+        if (e == RKC_E_CLIPPATH) { name = "clipPath"; }
+        if (e == RKC_E_MASK) { name = "mask"; }
+        if (e == RKC_E_MARKER) { name = "marker"; }
+        if (e == RKC_E_FILTER) { name = "filter"; }
+        if (_rkc_note(load64(r + RKC_R_DOC), name, strlen(name), "") == 0) { ok = 0; }
+    }
+    _rkc_give(a, t, n * 16);
+    return ok;
+}
+
+# ---- the attributes of one element ----
+
+fn _rkc_has(r, prop): i64 { return load64(r + RKC_R_VALUES + prop * 16) != 0; }
+
+# Puts p[0..n) in the place of `prop`, without the blanks around it
+fn _rkc_put(r, prop, p, end, css): i64 {
+    p = _rkc_skip(p, end);
+    while (end > p) {
+        if (_rkc_blank(load8(end - 1)) == 0) { break; }
+        end = end - 1;
+    }
+    store64(r + RKC_R_VALUES + prop * 16, p);
+    store64(r + RKC_R_VALUES + prop * 16 + 8, end);
+    store64(r + RKC_R_CSS + prop * 8, css);
+    return 0;
+}
+
+# A length: (1, value), or (0, 0) when there is none that can be read. A percentage is one of `whole`.
+fn _rkc_get(r, prop, whole: f64): (i64, f64) {
+    var p = load64(r + RKC_R_VALUES + prop * 16);
+    if (p == 0) { return (0, 0.0); }
+    var end = load64(r + RKC_R_VALUES + prop * 16 + 8);
+    var ok, v, pc = _rkc_whole_length(p, end);
+    if (ok == 0) { _rkc_note_value(load64(r + RKC_R_DOC), p, end); }
+    if (pc == 1) { v = v * whole / 100.0; }
+    return (ok, v);
+}
+
+fn _rkc_get_or0(r, prop, whole: f64): f64 {
+    var ok, v = _rkc_get(r, prop, whole);
+    return v;
+}
+
+# The hash of this element's id, or 0
+fn _rkc_id(r): i64 {
+    var t = load64(r + RKC_X_ATTRS);
+    for (var i = 0; i < load64(r + RKC_X_ATTR_N); i += 1) {
+        if ((load64(t + RKC_A_NAME_N) == 2) && (load64(t + RKC_A_PREFIX_N) == 0)) {
+            if (memeq(load64(t + RKC_A_NAME), "id", 2) == 1) {
+                return _rkc_hash(0, load64(t + RKC_A_VALUE), load64(t + RKC_A_VALUE_N), 0);
+            }
+        }
+        t = t + RKC_A_SIZE;
+    }
+    return 0;
+}
+
+# The other words of `background`. What they say is of a picture, or of a box that is not there.
+var _RKC_GROUNDS = "no-repeat|repeat|repeat-x|repeat-y|space|round|scroll|fixed|local|center|top|bottom|left|right|"
+    + "cover|contain|auto|border-box|padding-box|content-box";
+
+# `background` and `background-color`: the colour in them goes behind everything, and a picture is named. What has a
+# word that is none counts for nothing, as every property in `style`. 0 when there is no memory.
+fn _rkc_ground(r, prop, p, end): i64 {
+    var d = load64(r + RKC_R_DOC);
+    var ground = RKC_NO_PAINT;
+    var any = 0;
+    var picture = 0;
+    var first = p;
+    while (p < end) {
+        # Word by word, as far as a blank or a `/` that is in no brackets
+        var n = 0;
+        var deep = 0;
+        while (p + n < end) {
+            var c = load8(p + n);
+            if (c == 40) { deep = deep + 1; } elif (c == 41) { deep = deep - 1; }
+            if ((deep <= 0) && ((_rkc_blank(c) == 1) || (c == 47))) { break; }
+            n = n + 1;
+        }
+        var q, v = _rkc_colour(p, p + n);
+        if ((q != 0) && (q == p + n)) {
+            if (any > 0) { return 1; }
+            ground = v;
+            any = 1;
+        } elif (n > 0) {
+            var u, hash = _rkc_url(p, p + n);
+            var l, w, unit = _rkc_length(p, p + n);
+            if ((u != 0) || (_rkc_ends(p, n, "gradient(") == 1)) {
+                picture = 1;
+            } elif ((_rkc_one_of(p, p + n, "none|initial|unset") != n) && (_rkc_one_of(p, p + n, _RKC_GROUNDS) != n)
+              && (l != p + n)) {
+                return _rkc_note_value(d, first, end);
+            }
+        }
+        p = _rkc_skip(p + n + (n == 0), end);
+    }
+    if ((prop == RKC_P_GROUND_COLOR) && (any == 0) && (_rkc_one_of(first, end, "initial|unset") == 0)) { return 1; }
+    store64(r + RKC_R_GROUND, ground);
+    if (picture == 1) { return _rkc_note(d, "background", 10, ""); }
+    return 1;
+}
+
+# The name of the function at `p` ends with the word `w`, which has the bracket too.
+fn _rkc_ends(p, n, w): i64 {
+    var k = strlen(w);
+    for (var i = 0; i + k <= n; i += 1) {
+        if (_rkc_is(p + i, p + n, w, k) == 1) { return 1; }
+        if (load8(p + i) == 40) { return 0; }
+    }
+    return 0;
+}
+
+# One property, from an attribute or from `style`. 0: no memory, or an error that is in the document.
+fn _rkc_property(r, f, up, prop, p, end, css): i64 {
+    var d = load64(r + RKC_R_DOC);
+    p = _rkc_skip(p, end);
+    while (end > p) {
+        if (_rkc_blank(load8(end - 1)) == 0) { break; }
+        end = end - 1;
+    }
+    if ((prop < RKC_P_COLOR) || (prop >= RKC_P_CLIP_PATH) || (prop == RKC_P_TRANSFORM)) {
+        if (css == 0) {
+            if (prop >= RKC_P_ROTATE) { return 1; }
+            return _rkc_put(r, prop, p, end, 0) == 0;
+        }
+        if ((prop > RKC_P_D) && (prop < RKC_P_COLOR)) { return 1; }
+        if (prop == RKC_P_D) { return _rkc_note(d, "d", 1, ""); }
+        if (prop >= RKC_P_GROUND) {
+            if (load64(r + RKC_X_DEPTH) > 1) { return 1; }
+            if (prop <= RKC_P_GROUND_COLOR) { return _rkc_ground(r, prop, p, end); }
+            return _rkc_put(r, prop, p, end, 1) == 0;
+        }
+        # What cannot be read in `style` leaves the attribute as it is, as every property there.
+        var percents = _rkc_percents;
+        var ok = 1;
+        if (_rkc_word(RKC_IN_KEYWORDS, p, end - p, 1) == 0) {
+            if (prop <= RKC_P_R) {
+                var q, v, pc = _rkc_whole_length(p, end);
+                ok = q;
+            } elif (prop == RKC_P_TRANSFORM) {
+                var m: f64[6];
+                _rkc_m_set(&m, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+                ok = _rkc_transform(p, end, 1, 1.0, 1.0, &m);
+            }
+        }
+        _rkc_percents = percents;
+        if (ok == 0) { return _rkc_note_value(d, p, end); }
+        return _rkc_put(r, prop, p, end, 1) == 0;
+    }
+    var got = _rkc_style_set(d, f + RKC_F_STYLE, up, prop, p, end, css);
+    if (got == 0 - 2) { store64(d + RKC_B_ERR, RKC_ERR_POINTS); }
+    if (got < 0) { return 0; }
+    if (got == 0) { return _rkc_note_value(d, p, end); }
+    return 1;
+}
+
+# The declarations in `style`: `fonts` 1 those of the size of the font, and 0 the others. What is !important comes after
+# the rest. 0 as _rkc_property.
+fn _rkc_css(r, f, up, fonts): i64 {
+    var decl: i64[5];          # RKC_C_SIZE
+    var end = load64(r + RKC_R_VALUES + RKC_P_STYLE * 16 + 8);
+    for (var pass = 0; pass < 2; pass += 1) {
+        var p = load64(r + RKC_R_VALUES + RKC_P_STYLE * 16);
+        var any = 0;
+        loop {
+            p = _rkc_css_next(p, end, &decl);
+            if (p == 0) { break; }
+            any = any | load64(&decl + RKC_C_IMPORTANT);
+            if (load64(&decl + RKC_C_IMPORTANT) != pass) { continue; }
+            var prop = _rkc_word(RKC_IN_PROPS, load64(&decl + RKC_C_NAME), load64(&decl + RKC_C_NAME_N), 1);
+            if ((prop == 0) || (fonts != ((prop == RKC_P_FONT_SIZE) || (prop == RKC_P_FONT)))) { continue; }
+            var v = load64(&decl + RKC_C_VALUE);
+            if (_rkc_property(r, f, up, prop, v, load64(&decl + RKC_C_VALUE_END), 1) == 0) { return 0; }
+        }
+        if (any == 0) { break; }
+    }
+    return 1;
+}
+
+# The attributes and the `style` of the element that was opened last, into its frame. 0 as _rkc_property.
+fn _rkc_attributes(r, f, up): i64 {
+    memset(r + RKC_R_VALUES, 0, RKC_P_COUNT * 16);
+    var attrs = load64(r + RKC_X_ATTRS);
+    var n = load64(r + RKC_X_ATTR_N);
+    # The size of the font first, for the others may be in em.
+    for (var i = 0; i < n; i += 1) {
+        var t = attrs + i * RKC_A_SIZE;
+        var prop = 0;
+        if (load64(t + RKC_A_PREFIX_N) == 0) {
+            prop = _rkc_word(RKC_IN_PROPS, load64(t + RKC_A_NAME), load64(t + RKC_A_NAME_N), 0);
+        }
+        if ((prop == RKC_P_FONT_SIZE) || (prop == RKC_P_STYLE)) {
+            var v = load64(t + RKC_A_VALUE);
+            if (_rkc_property(r, f, up, prop, v, v + load64(t + RKC_A_VALUE_N), 0) == 0) { return 0; }
+            prop = 0;
+        }
+        if (prop == RKC_P_FONT) { prop = 0; }          # only in `style`
+        store64(t + RKC_A_PROP, prop);
+    }
+    var style = _rkc_has(r, RKC_P_STYLE);
+    if (style == 1) {
+        var p = load64(r + RKC_R_VALUES + RKC_P_STYLE * 16);
+        var end = load64(r + RKC_R_VALUES + RKC_P_STYLE * 16 + 8);
+        var fonts = 0;
+        var back = 0;
+        while (p < end) {
+            if (load8(p) == 92) { back = p; }
+            if (p + 4 <= end) { if ((load32(p) | 0x20202020) == 0x746E6F66) { fonts = 1; } }       # "font"
+            p = p + 1;
+        }
+        # A `\` can hide any letter of a name or a value. None are read here.
+        if (back != 0) { if (_rkc_note(load64(r + RKC_R_DOC), back, 1, "") == 0) { return 0; } }
+        if (fonts == 1) { if (_rkc_css(r, f, up, 1) == 0) { return 0; } }
+    }
+    _rkc_em = load64(f + RKC_F_STYLE + RKC_T_FONT);
+    if (load64(r + RKC_X_DEPTH) == 1) { _rkc_rem = _rkc_em; }
+    for (var i = 0; i < n; i += 1) {
+        var t = attrs + i * RKC_A_SIZE;
+        var prop = load64(t + RKC_A_PROP);
+        if (prop == 0) { continue; }
+        var v = load64(t + RKC_A_VALUE);
+        if (_rkc_property(r, f, up, prop, v, v + load64(t + RKC_A_VALUE_N), 0) == 0) { return 0; }
+    }
+    if (style == 1) { return _rkc_css(r, f, up, 0); }
+    return 1;
+}
+
+# The two attributes that _rkc_allowed looks at, of an element whose others nobody reads
+fn _rkc_conditions(r): i64 {
+    store64(r + RKC_R_VALUES + RKC_P_EXTENSIONS * 16, 0);
+    store64(r + RKC_R_VALUES + RKC_P_LANGUAGE * 16, 0);
+    for (var i = 0; i < load64(r + RKC_X_ATTR_N); i += 1) {
+        var t = load64(r + RKC_X_ATTRS) + i * RKC_A_SIZE;
+        if (load64(t + RKC_A_PREFIX_N) > 0) { continue; }
+        var prop = _rkc_word(RKC_IN_PROPS, load64(t + RKC_A_NAME), load64(t + RKC_A_NAME_N), 0);
+        if ((prop != RKC_P_EXTENSIONS) && (prop != RKC_P_LANGUAGE)) { continue; }
+        _rkc_put(r, prop, load64(t + RKC_A_VALUE), load64(t + RKC_A_VALUE) + load64(t + RKC_A_VALUE_N), 0);
+    }
+    return 0;
+}
+
+# requiredExtensions and systemLanguage: whether the element counts. There are no extensions, and the language is
+# English, as it is in a browser that nobody has set.
+fn _rkc_allowed(r): i64 {
+    if (_rkc_has(r, RKC_P_EXTENSIONS) == 1) { return 0; }
+    if (_rkc_has(r, RKC_P_LANGUAGE) == 0) { return 1; }
+    var p = load64(r + RKC_R_VALUES + RKC_P_LANGUAGE * 16);
+    var end = load64(r + RKC_R_VALUES + RKC_P_LANGUAGE * 16 + 8);
+    while (p < end) {
+        p = _rkc_gap(p, end);
+        if (_rkc_is(p, end, "en", 2) == 1) {
+            if (p + 2 == end) { return 1; }
+            var c = load8(p + 2);
+            if ((c == 45) || (c == 44) || (_rkc_blank(c) == 1)) { return 1; }
+        }
+        while (p < end) {
+            if (load8(p) == 44) { break; }
+            p = p + 1;
+        }
+    }
+    return 0;
+}
+
+# What this element asks for that is not here. 0: no memory.
+fn _rkc_missing(r): i64 {
+    var d = load64(r + RKC_R_DOC);
+    for (var prop = RKC_P_CLIP_PATH; prop < RKC_P_GROUND; prop += 1) {
+        var p = load64(r + RKC_R_VALUES + prop * 16);
+        if (p == 0) { continue; }
+        var end = load64(r + RKC_R_VALUES + prop * 16 + 8);
+        var k = _rkc_word(RKC_IN_KEYWORDS, p, end - p, 1);
+        if (prop == RKC_P_ALL) { k = 0; }
+        if ((p == end) || ((k >= RKC_K_NONE) && (k <= RKC_K_UNSET)) || (k == RKC_K_NORMAL)) { continue; }
+        var q, hash = _rkc_url(p, end);
+        if ((q != 0) && (prop != RKC_P_MASK_IMAGE)) {
+            if (_rkc_ref(r, hash) == 0) { return 0; }
+            continue;
+        }
+        if ((prop >= RKC_P_MARKER_START) && (prop <= RKC_P_MARKER)) { continue; }
+        if ((prop == RKC_P_ORIGIN) && (_rkc_has(r, RKC_P_TRANSFORM) == 0)) { continue; }
+        var name = _RKC_PROPS;
+        for (var i = 1; i < prop; i += 1) { name = name + strchr(name, 124) + 1; }
+        var n = 0;
+        while ((load8(name + n) != 124) && (load8(name + n) != 0)) { n = n + 1; }
+        if (_rkc_note(d, name, n, "") == 0) { return 0; }
+    }
+    return 1;
+}

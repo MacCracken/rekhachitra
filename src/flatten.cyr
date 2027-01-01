@@ -1,0 +1,276 @@
+# flatten.cyr — from curves in f64 to lines in sadish's 16.16. The transform has been through every point before, so
+# that what is rounded here is a place on the screen, to a 65,536th of a pixel.
+#
+# ⚠ sadish counts to 16,383 pixels and wraps beyond. What lies outside the canvas is moved to its rim, a line being cut
+# where it crosses: what is inside stays as it was, and how often an outline goes around a pixel does too. So a path
+# of any size can be drawn, and seen in part.
+
+# The farthest a curve may be from its lines, in pixels. A 64th is four levels of 255 in the worst pixel.
+const _RKC_NEAR = 0.015625;
+const _RKC_EDGES = 400000;               # lines filled at once. sadish ends at 524,288 and gets slow there.
+const _RKC_FAR = 1000000000.0;           # where a coordinate ends, in pixels
+
+# An outline on its way into an SdPath
+enum RkcPen {
+    RKC_N_PATH = 0;            # SdPath
+    RKC_N_LO_X = 8;            # the rim, f64
+    RKC_N_LO_Y = 16;
+    RKC_N_HI_X = 24;
+    RKC_N_HI_Y = 32;
+    RKC_N_CUT = 40;            # 1: something may lie outside it
+    RKC_N_X = 48;              # the last point, f64
+    RKC_N_Y = 56;
+    RKC_N_FROM_X = 64;         # the first of this part
+    RKC_N_FROM_Y = 72;
+    RKC_N_OPEN = 80;
+    RKC_N_WORK = 88;           # what may still be spent: see _rkc_g_spend
+    RKC_N_ERR = 96;
+    RKC_N_EDGES = 104;         # lines so far
+    RKC_N_ROW = 112;           # y of the last point that went in, 16.16
+    RKC_N_PUT_X = 120;         # the last point that went in, inside the rim
+    RKC_N_PUT_Y = 128;
+    RKC_N_CRISP = 136;         # 1: edges go along the sides of pixels (_rkc_stairs)
+    RKC_N_SHORT = 144;         # f64: a line that is no longer than this, each way, is left out
+    RKC_N_SIZE = 152;
+}
+
+# A coordinate that can be counted with. What is no number becomes 0.
+fn _rkc_tame(v: f64): f64 {
+    if ((v >= -_RKC_FAR) && (v <= _RKC_FAR)) { return v; }
+    if (v > 0.0) { return _RKC_FAR; }
+    if (v < 0.0) { return -_RKC_FAR; }
+    return 0.0;
+}
+
+fn _rkc_fixed(v: f64): i64 { return f64_to(f64_floor(v * 65536.0 + 0.5)); }
+
+# The line from (ax, ay) to (bx, by) for `shape-rendering: crispEdges`, where a pixel is covered or is not, by where its
+# middle is: a stair along the sides of pixels that has the same middles on either side. A middle on the line itself
+# goes with what is left of it or above, so that of two shapes beside each other one has it. Rows from `least` to `most`
+# only. 0 when there was no memory.
+fn _rkc_stairs(path, ax: f64, ay: f64, bx: f64, by: f64, least, most): i64 {
+    var from = _rkc_side(ay, least, most);
+    var to = _rkc_side(by, least, most);
+    var way = 1;
+    if (to < from) { way = 0 - 1; }
+    var last = 0;
+    var e = SADISH_OK;
+    for (var row = from; row != to; row += way) {
+        var mid: f64 = f64_from(row) + 0.5;
+        if (way < 0) { mid = mid - 1.0; }
+        var x = f64_to(f64_floor(ax + (bx - ax) * (mid - ay) / (by - ay) + 0.5));
+        if ((row == from) || (x != last)) {
+            if (row != from) { e = e | sd_path_lineto(path, last * SD_ONE, row * SD_ONE); }
+            e = e | sd_path_lineto(path, x * SD_ONE, row * SD_ONE);
+            last = x;
+        }
+    }
+    if (from != to) { e = e | sd_path_lineto(path, last * SD_ONE, to * SD_ONE); }
+    return e == SADISH_OK;
+}
+
+# The side of a row that a corner at `v` goes to
+fn _rkc_side(v: f64, least, most): i64 {
+    var n = f64_to(f64_floor(v + 0.5));
+    if (n < least) { return least; }
+    if (n > most) { return most; }
+    return n;
+}
+
+# One point, inside the rim
+fn _rkc_pen_put(n, x: f64, y: f64, first): i64 {
+    if (load64(n + RKC_N_CUT) == 1) {
+        var lo: f64 = load64(n + RKC_N_LO_X);
+        var hi: f64 = load64(n + RKC_N_HI_X);
+        if (x < lo) { x = lo; }
+        if (x > hi) { x = hi; }
+        lo = load64(n + RKC_N_LO_Y);
+        hi = load64(n + RKC_N_HI_Y);
+        if (y < lo) { y = lo; }
+        if (y > hi) { y = hi; }
+    }
+    var ox: f64 = load64(n + RKC_N_PUT_X);
+    var oy: f64 = load64(n + RKC_N_PUT_Y);
+    store64(n + RKC_N_PUT_X, x);
+    store64(n + RKC_N_PUT_Y, y);
+    var path = load64(n + RKC_N_PATH);
+    var fx = _rkc_fixed(x);
+    var fy = _rkc_fixed(y);
+    var e = 0;
+    if (first == 1) {
+        if (load64(n + RKC_N_CRISP) == 1) {
+            e = sd_path_moveto(path, _rkc_side(x, 0 - 2, 20000) * SD_ONE, _rkc_side(y, 0 - 2, 20000) * SD_ONE);
+        } else {
+            e = sd_path_moveto(path, fx, fy);
+        }
+    } else {
+        # A line along a row is nothing to a fill.
+        var rows = fy - load64(n + RKC_N_ROW);
+        if (rows < 0) { rows = 0 - rows; }
+        if (load64(n + RKC_N_CRISP) == 1) {
+            rows = (rows >> 16) + 1;
+            store64(n + RKC_N_ROW, fy);
+            store64(n + RKC_N_EDGES, load64(n + RKC_N_EDGES) + rows);
+            store64(n + RKC_N_WORK, load64(n + RKC_N_WORK) - 15 - rows * 4);
+            if ((load64(n + RKC_N_WORK) < 0) || (load64(n + RKC_N_EDGES) > _RKC_EDGES)) {
+                store64(n + RKC_N_ERR, RKC_ERR_WORK);
+            } elif (_rkc_stairs(path, ox, oy, x, y, 0 - 2, 20000) == 0) {
+                store64(n + RKC_N_ERR, RKC_ERR_MEMORY);
+            }
+            return 0;
+        }
+        var work = load64(n + RKC_N_WORK) - 15 - (rows >> 16) * 5;
+        store64(n + RKC_N_WORK, work);
+        if (work < 0) { store64(n + RKC_N_ERR, RKC_ERR_WORK); return 0; }
+        if (rows > 0) {
+            store64(n + RKC_N_EDGES, load64(n + RKC_N_EDGES) + 1);
+            if (load64(n + RKC_N_EDGES) > _RKC_EDGES) { store64(n + RKC_N_ERR, RKC_ERR_WORK); return 0; }
+        }
+        e = sd_path_lineto(path, fx, fy);
+    }
+    store64(n + RKC_N_ROW, fy);
+    if (e != SADISH_OK) { store64(n + RKC_N_ERR, RKC_ERR_MEMORY); }
+    return 0;
+}
+
+fn _rkc_pen_line(n, x: f64, y: f64): i64 {
+    var px: f64 = load64(n + RKC_N_X);
+    var py: f64 = load64(n + RKC_N_Y);
+    var dx: f64 = x - px;
+    var dy: f64 = y - py;
+    var short: f64 = load64(n + RKC_N_SHORT);
+    if ((dx < short) && (dx > -short) && (dy < short) && (dy > -short)) {
+        # Too short to be seen. The next one starts from where this one did, so nothing adds up.
+        return 0;
+    }
+    if (load64(n + RKC_N_CUT) == 1) {
+        # Where it crosses the four sides, in the order it does
+        var at: f64[4];
+        var k = 0;
+        for (var i = 0; i < 4; i += 1) {
+            var side: f64 = load64(n + RKC_N_LO_X + i * 8);
+            var from: f64 = px;
+            var by: f64 = dx;
+            if ((i & 1) == 1) { from = py; by = dy; }
+            if (by == 0.0) { continue; }
+            var t: f64 = (side - from) / by;
+            if ((t <= 0.0) || (t >= 1.0)) { continue; }
+            var j = k;
+            while (j > 0) {
+                if (at[j - 1] <= t) { break; }
+                at[j] = at[j - 1];
+                j = j - 1;
+            }
+            at[j] = t;
+            k = k + 1;
+        }
+        for (var i = 0; i < k; i += 1) { _rkc_pen_put(n, px + dx * at[i], py + dy * at[i], 0); }
+    }
+    _rkc_pen_put(n, x, y, 0);
+    store64(n + RKC_N_X, x);
+    store64(n + RKC_N_Y, y);
+    return 0;
+}
+
+# A part ends where it began, as every part does that is filled.
+fn _rkc_pen_close(n): i64 {
+    if (load64(n + RKC_N_OPEN) == 0) { return 0; }
+    store64(n + RKC_N_OPEN, 0);
+    return _rkc_pen_line(n, load64(n + RKC_N_FROM_X), load64(n + RKC_N_FROM_Y));
+}
+
+fn _rkc_pen_move(n, x: f64, y: f64): i64 {
+    _rkc_pen_close(n);
+    _rkc_pen_put(n, x, y, 1);
+    store64(n + RKC_N_X, x);
+    store64(n + RKC_N_Y, y);
+    store64(n + RKC_N_FROM_X, x);
+    store64(n + RKC_N_FROM_Y, y);
+    store64(n + RKC_N_OPEN, 1);
+    return 0;
+}
+
+# 1 when the points of a curve all lie beyond the same side: a line does then.
+fn _rkc_beyond(n, v: *f64, count): i64 {
+    if (load64(n + RKC_N_CUT) == 0) { return 0; }
+    for (var i = 0; i < 4; i += 1) {
+        var side: f64 = load64(n + RKC_N_LO_X + i * 8);
+        var k = 0;
+        while (k < count) {
+            var c: f64 = v[k * 2 + (i & 1)];
+            if ((i < 2) && (c > side)) { break; }
+            if ((i >= 2) && (c < side)) { break; }
+            k = k + 1;
+        }
+        if (k == count) { return 1; }
+    }
+    return 0;
+}
+
+# Into how many lines a curve goes. `v` holds its points, 3 or 4 of them, in pixels.
+fn _rkc_steps(v: *f64, count): i64 {
+    var far: f64 = 0.0;
+    for (var i = 0; i + 2 < count; i += 1) {
+        var dx: f64 = v[i * 2] - v[i * 2 + 2] * 2.0 + v[i * 2 + 4];
+        var dy: f64 = v[i * 2 + 1] - v[i * 2 + 3] * 2.0 + v[i * 2 + 5];
+        var d: f64 = dx * dx + dy * dy;
+        if (d > far) { far = d; }
+    }
+    var k: f64 = 0.25;
+    if (count == 4) { k = 0.75; }
+    var n: f64 = f64_sqrt(f64_sqrt(far) * k / _RKC_NEAR);
+    if (n > 500.0) { return 500; }
+    return f64_to(n) + 1;
+}
+
+# The point of a curve at `t`
+fn _rkc_curve_at(v: *f64, count, t: f64): (f64, f64) {
+    var u: f64 = 1.0 - t;
+    if (count == 3) {
+        return (u * u * v[0] + u * t * 2.0 * v[2] + t * t * v[4], u * u * v[1] + u * t * 2.0 * v[3] + t * t * v[5]);
+    }
+    var a: f64 = u * u * u;
+    var b: f64 = u * u * t * 3.0;
+    var c: f64 = u * t * t * 3.0;
+    var d: f64 = t * t * t;
+    return (a * v[0] + b * v[2] + c * v[4] + d * v[6], a * v[1] + b * v[3] + c * v[5] + d * v[7]);
+}
+
+# An outline of the document through `m` into the pen
+fn _rkc_trace(n, verbs, count, points: *f64, m: *f64): i64 {
+    var v: f64[8];
+    var at = 0;
+    for (var i = 0; i < count; i += 1) {
+        var verb = load8(verbs + i);
+        if (verb == RKC_CLOSE) { _rkc_pen_close(n); continue; }
+        var k = 1;
+        if (verb == RKC_QUAD) { k = 2; } elif (verb == RKC_CUBIC) { k = 3; }
+        for (var j = 0; j < k; j += 1) {
+            var x: f64 = points[at];
+            var y: f64 = points[at + 1];
+            v[j * 2 + 2] = _rkc_tame(m[0] * x + m[2] * y + m[4]);
+            v[j * 2 + 3] = _rkc_tame(m[1] * x + m[3] * y + m[5]);
+            at = at + 2;
+        }
+        if (verb == RKC_MOVE) {
+            _rkc_pen_move(n, v[2], v[3]);
+        } else {
+            if (k > 1) {
+                if (_rkc_beyond(n, &v, k + 1) == 0) {
+                    var steps = _rkc_steps(&v, k + 1);
+                    store64(n + RKC_N_WORK, load64(n + RKC_N_WORK) - steps * 15);
+                    for (var s = 1; s < steps; s += 1) {
+                        if (load64(n + RKC_N_ERR) != RKC_OK) { return 0; }
+                        var x, y = _rkc_curve_at(&v, k + 1, f64_from(s) / f64_from(steps));
+                        _rkc_pen_line(n, x, y);
+                    }
+                }
+            }
+            _rkc_pen_line(n, v[k * 2], v[k * 2 + 1]);
+        }
+        v[0] = v[k * 2];
+        v[1] = v[k * 2 + 1];
+        if (load64(n + RKC_N_ERR) != RKC_OK) { return 0; }
+    }
+    return _rkc_pen_close(n);
+}

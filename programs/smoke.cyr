@@ -5,6 +5,24 @@ fn main() {
     alloc_init();
     if (rkc_is_svg("<svg/>", 6) != 1) { return 1; }
     if (rkc_is_svg("<html>", 6) != 0) { return 2; }
+    var err: i64[2];
+    var s = "<svg viewBox='0 0 4 4'><path d='M0 0h2v4h-2z' stroke='red' stroke-width='0'/><g "
+        + "opacity='.5'><text/></g></svg>";
+    var d = rkc_read(0, s, strlen(s), &err);
+    if (d == 0) { return 3; }
+    if ((rkc_width(d) != 150) || (rkc_height(d) != 150) || (rkc_said(d) != RKC_SAID_VIEWBOX)) { return 4; }
+    if ((rkc_passed_count(d) != 1) || (rkc_passed_times(d, 0) != 1)) { return 5; }
+    if (streq(rkc_passed_name(d, 0), "text") == 0) { return 6; }
+    var to = sd_surface_new(16, 16);
+    sd_clear(to, 0xFFFFFF);
+    if (rkc_draw(d, to, 0, 0, 16, 16, 0) != RKC_OK) { return 7; }
+    if (rkc_draw_premul(d, to, 0, 0, 16, 16, 0) != RKC_OK) { return 8; }
+    if ((sd_surface_rgba_at(to, 3, 3) != 0xFF000000) || (sd_surface_rgba_at(to, 12, 3) != 0xFFFFFFFF)) { return 9; }
+    if (rkc_coverage(d, sd_surface_pixels(to), 16, 16, 16) != RKC_OK) { return 10; }
+    rkc_free(d);
+    if (rkc_read(0, s, 30, &err) != 0) { return 11; }
+    if ((rkc_err_code(&err) != RKC_ERR_END) || (rkc_err_line(&err) != 1)) { return 12; }
+    if (load8(rkc_err_name(RKC_ERR_END)) == 0) { return 13; }
     return 0;
 }
 var r = main();

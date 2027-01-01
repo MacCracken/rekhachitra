@@ -1,0 +1,354 @@
+# limits.tcyr — files that a stranger wrote to be slow or large, and drawings that are only large: what one draw may do
+# and have, that it stops when it has had that, and that harmless ones are far away from it. Work is counted and not
+# measured, so the numbers here are the same on every machine.
+include "tests/help.cyr"
+
+const L_BIG = 20000000;
+var l_text = 0;
+var l_len = 0;
+var l_cov = 0;
+
+fn l_add(s): i64 { var n = strlen(s); memcpy(l_text + l_len, s, n); l_len = l_len + n; return 0; }
+fn l_times(s, n): i64 { for (var i = 0; i < n; i += 1) { l_add(s); } return 0; }
+fn l_num(v): i64 {
+    var t: u8[24];
+    t[23] = 0;
+    var i = 23;
+    do { i = i - 1; t[i] = 48 + v % 10; v = v / 10; } while (v > 0);
+    return l_add(&t + i);
+}
+
+# An <svg> of 24 x 24 units with head, n times body and tail in it, or 0
+fn l_svg(head, body, n, tail): i64 {
+    l_len = 0;
+    l_add("<svg viewBox='0 0 24 24'>");
+    l_add(head);
+    l_times(body, n);
+    l_add(tail);
+    l_add("</svg>");
+    return rkc_read(t_allocator(), l_text, l_len, &t_err);
+}
+
+fn l_draw(d, side): i64 { return rkc_coverage(d, l_cov, side, side, side); }
+
+var l_part = 20;
+
+# The least work with which `d` is drawn to its end, to a twentieth, or a smaller part
+fn l_needs(d, side): i64 {
+    var hi = 1;
+    store64(d + RKC_D_PATIENCE, hi);
+    while (l_draw(d, side) == RKC_ERR_WORK) {
+        hi = hi * 2;
+        store64(d + RKC_D_PATIENCE, hi);
+        if (hi > 1000000000) { return hi; }
+    }
+    var lo = hi / 2;
+    while ((hi - lo) * l_part > hi) {
+        var mid = (lo + hi) / 2;
+        store64(d + RKC_D_PATIENCE, mid);
+        if (l_draw(d, side) == RKC_ERR_WORK) { lo = mid; } else { hi = mid; }
+    }
+    store64(d + RKC_D_PATIENCE, 0);
+    return hi;
+}
+
+# The work of `d` is between the two numbers.
+fn l_costs(d, side, least, most, name): i64 {
+    var n = l_needs(d, side);
+    rkc_free(d);
+    if (n < least) { return assert_eq(n, least, name); }
+    if (n > most) { return assert_eq(n, most, name); }
+    return assert_eq(1, 1, name);
+}
+
+fn l_ms(): i64 { return sys_clock_monotonic_ns() / 1000000; }
+
+# ---- each way to spend it ----
+
+fn t_costs() {
+    l_costs(l_svg("", "<path d='M0 0h24v24H0z'/>", 10, ""), 100, 200000, 260000,
+      "ten squares of 10,000 pixels: two a pixel");
+    l_costs(l_svg("<path d='M0 0", "H24v.024H0v-.02", 1000, "'/>"), 100, 100000, 200000, "a fill with 4,000 lines");
+    l_costs(l_svg("<path d='M0 0", "h-9v-9h9v9h-9", 4000, "'/>"), 100, 300000, 900000, "20,000 lines that nobody sees");
+    l_costs(l_svg("<path stroke='red' d='M0 99", "M1 99h3", 10000, "M0 0h1'/>"), 24, 150000, 900000,
+      "pieces of a stroke that nobody sees");
+    l_costs(l_svg("<path fill='none' stroke='red' d='M0 9", "h9v1h-9v-1", 1000, "'/>"), 24, 300000, 3000000,
+      "4,000 lines of one that is seen");
+    l_costs(l_svg("<path stroke='red' stroke-dasharray='9 9' fill='none' d='M0 9", "C-9e9 -9e9 9e9 -9e9 0 9", 100,
+        "'/>"),
+      24, 1300000, 2500000, "dashed curves of 500 steps, far away");
+    l_costs(l_svg("<path stroke='red' stroke-dasharray='9 9' fill='none' d='", "M0 9h1", 1000, "'/>"), 24, 300000,
+      345000,
+      "a pattern that begins a thousand times");
+    l_costs(l_svg("<path stroke='red' stroke-dasharray='.05' fill='none' d='M0 9", "h24h-24", 10, "'/>"), 100, 1500000,
+      3500000, "5,000 dashes");
+    l_costs(l_svg("<g opacity='.5'><path d='M0 0h1v1'/>", "<path d='M0 0h24v24H0z'/>", 1, "</g>"), 100, 48000, 60000,
+      "a layer: three a pixel");
+    l_costs(l_svg("<path stroke='red' stroke-width='24' d='", "M0 12H24", 1, "'/>"), 100, 20000, 40000,
+      "a wide stroke");
+    l_costs(l_svg("", "<path d='M0 0H24V24H0zM0 0H24V24H0z'/>", 1, ""), 100, 20000, 24000,
+      "a fill that would be looked at twice, and is not when there is little");
+    l_costs(l_svg("", "<path d='M0 0H24V24H0zM0 0H24V24H0z'/>", 20, ""), 100, 1000000, 1600000,
+      "twenty of them, of which most are");
+    # One of them, and a hundred squares after it, so that a quarter is enough for it: 2,010,000 for these, and its own
+    l_part = 300;
+    l_costs(l_svg("<path d='M0 0H24V24H0zM0 0H24V24H0z'/>", "<path d='M0 0h24v24H0z'/>", 100, ""), 100, 2280000,
+      2320000,
+      "one that is");
+    l_part = 20;
+    l_len = 0;
+    l_add("<svg viewBox='0 0 24 24'>");
+    l_times("<svg width='24' height='24'>", 200);
+    l_add("<path d='M0 0h1v1'/><path d='M0 0h1v1'/>");
+    l_times("</svg>", 201);
+    l_costs(rkc_read(t_allocator(), l_text, l_len, &t_err), 24, 1900, 3000,
+      "200 boxes around a shape, looked at once for two");
+    l_costs(l_svg("<path shape-rendering='crispEdges' d='M1 0", "l.02 24-.02-24", 5, "'/>"), 1000, 335000, 353000,
+      "ten lines down a thousand rows, along the sides of pixels");
+    l_costs(l_svg("<path d='M0 0", "C-9e5-9e5-9e5-8e5-9-9", 100, "'/>"), 24, 5000, 20000,
+      "a hundred curves far to the left, which are as good as lines");
+    l_costs(l_svg("<path d='M0 0", "q9 .1 18 0-9 .1-18 0", 200, "'/>"), 100, 83000, 90500, "four hundred flat curves");
+    l_costs(l_svg("<path stroke='red' stroke-dasharray='0 .05' fill='none' d='M0 9", "h24h-24", 10, "'/>"), 100, 150000,
+      250000, "10,000 dashes of no length");
+    l_costs(l_svg("<path stroke='red' fill='none' stroke-width='.1' d='M1 1", "l.1 9 .1-9", 25, "'/>"), 200, 85000,
+      99000,
+      "fifty lines beside each other in a large drawing, looked at once");
+    l_costs(l_svg("", "<path d='M0 0h.1v.1z'/>", 1000, ""), 24, 172000, 190000, "a thousand specks");
+    l_len = 0;
+    l_add("<svg viewBox='0 0 24 24' style='background:red'></svg>");
+    l_costs(rkc_read(t_allocator(), l_text, l_len, &t_err), 100, 10000, 10300, "a background: one a pixel");
+}
+
+# What a draw may do when nobody has said: for the pixels, for the points, and for every one
+fn t_patience() {
+    var d = l_svg("", "<path d='M0 0h24v24H0z'/>", 100, "");
+    assert_eq(_rkc_g_patience(d, 576), 20000000 + 576 * 300 + 400 * 800, "a fifth of a second for an icon");
+    assert_eq(_rkc_g_patience(d, 1000000), 20000000 + 300000000 + 320000, "three for a million pixels");
+    assert_eq(_rkc_g_patience(d, 100000000), 1000000000, "and never more than ten");
+    rkc_patience(d, 7);
+    assert_eq(_rkc_g_patience(d, 1000000), 700000, "what the program says counts alone");
+    rkc_patience(d, 0);
+    assert_eq(_rkc_g_patience(d, 0), 20320000, "until it says 0");
+    rkc_patience(d, 0 - 5);
+    assert_eq(_rkc_g_patience(d, 0), 20320000, "or less");
+    rkc_free(d);
+    d = l_svg("", "<path d='M0 0h24v24H0z'/>", 1000, "");
+    assert_eq(l_draw(d, 200), RKC_ERR_WORK, "a thousand pictures over each other are too many");
+    rkc_patience(d, 900);
+    assert_eq(l_draw(d, 200), RKC_OK, "but not for one who waits a second");
+    rkc_patience(d, 50);
+    assert_eq(l_draw(d, 200), RKC_ERR_WORK, "and for one who does not");
+    rkc_free(d);
+}
+
+# ---- files that took minutes, or gigabytes ----
+
+fn t_slow() {
+    # 250,000 dashes, and 60,000 parts that each begin behind all of them
+    l_len = 0;
+    l_add("<svg viewBox='0 0 24 24'><path stroke='red' stroke-dashoffset='249999' stroke-dasharray='");
+    l_times("1 ", 250000);
+    l_add("' d='");
+    l_times("M0 9h1", 60000);
+    l_add("'/></svg>");
+    var t = l_ms();
+    var d = rkc_read(t_allocator(), l_text, l_len, &t_err);
+    assert_eq(l_draw(d, 24), RKC_OK, "a pattern of 250,000 dashes that 60,000 parts begin far along");
+    assert_eq(load8(l_cov + 9 * 24), 0, "and nothing of it is there: they all begin in a gap");
+    rkc_free(d);
+    l_len = 0;
+    l_add("<svg viewBox='0 0 24 24'><g stroke='red' stroke-dasharray='");
+    l_times("1 ", 250000);
+    l_add("'>");
+    l_times("<path d='M0 9h9'/>", 15000);
+    l_add("</g></svg>");
+    d = rkc_read(t_allocator(), l_text, l_len, &t_err);
+    rkc_patience(d, 5000);
+    assert_eq(l_draw(d, 24), RKC_OK, "one that 15,000 shapes have from their group");
+    rkc_free(d);
+    # Ids that a table would put into one corner of it, whatever their number: as many as there are in the end
+    l_len = 0;
+    l_add("<svg viewBox='0 0 24 24'>");
+    for (var i = 0; i < 60000; i += 1) { l_add("<mask id='a"); l_num(i); l_add("'/>"); }
+    for (var i = 0; i < 60000; i += 1) { l_add("<path mask='url(#a"); l_num(59999 - i); l_add(")'/>"); }
+    l_add("</svg>");
+    d = rkc_read(t_allocator(), l_text, l_len, &t_err);
+    assert_eq(rkc_passed_times(d, 0), 60000, "60,000 masks, each of them found");
+    rkc_free(d);
+    d = l_svg("<path d='M", "2.4703282292062327208e-324 ", 60000, "'/>");
+    assert_eq(d != 0, 1, "60,000 numbers near the least there is");
+    rkc_free(d);
+    t = l_ms() - t;
+    assert_eq(t < 60000, 1, "all in a part of the minute that one of them took");
+    # A draw that has had its work stops there, and not at the end of the outline.
+    d = l_svg("<path stroke='red' stroke-width='900' fill='none' stroke-linejoin='round' d='M0 9", "h1h-1", 400000,
+      "'/>");
+    rkc_patience(d, 10);
+    t = l_ms();
+    for (var i = 0; i < 20; i += 1) { l_draw(d, 24); }
+    assert_eq(l_ms() - t < 20000, 1, "it stops when it says so");
+    rkc_free(d);
+}
+
+fn t_large() {
+    # Round corners 2,000 wide whose lowest point is right above the picture, or right in it. Each is cut off at the
+    # rim.
+    var heads = "M0 5M12 -1000.5\0M0 5M12 -999.5\0";
+    for (var i = 0; i < 2; i += 1) {
+        l_len = 0;
+        l_add("<svg viewBox='0 0 24 24'><path fill='none' stroke='red' stroke-width='2000' "
+          + "stroke-linejoin='round' d='");
+        l_add(heads);
+        l_times("h1h-1", 15000);
+        l_add("'/></svg>");
+        var d = rkc_read(t_allocator(), l_text, l_len, &t_err);
+        rkc_patience(d, 100000);
+        var kept = a_bytes;
+        a_most = 0;
+        _rkc_work_block = 65536;
+        assert_eq(l_draw(d, 24), RKC_OK, "30,000 corners of a very wide stroke");
+        _rkc_work_block = 0;
+        # Of 130 points most lie on the rim, where two are enough.
+        assert_eq(a_most - kept < 1000000 + i * 30000000, 1, "in a few hundred bytes each, or none");
+        rkc_free(d);
+        heads = heads + strlen(heads) + 1;
+    }
+    # A draw that would take more than it may
+    var d = l_svg("<path fill='none' stroke='red' d='M0 0", "l9 9-9-9 9 0-9 0", 240000, "'/>");
+    rkc_patience(d, 100000);
+    var kept = a_bytes;
+    a_most = 0;
+    assert_eq(l_draw(d, 24), RKC_ERR_MEMORY, "a million lines of a stroke, all of them seen");
+    assert_eq(a_most - kept <= RKC_MAX_DRAW + 24 * 24 * RKC_MAX_DRAW_PIXEL + RKC_G_SIZE, 1,
+      "are refused before they take more");
+    assert_eq(a_bytes, kept, "and give it back");
+    rkc_free(d);
+    var grown = alloc_used();
+    d = rkc_read(0, l_text, l_len, &t_err);
+    rkc_patience(d, 100000);
+    _rkc_work_block = 65536;
+    for (var i = 0; i < 2; i += 1) { l_draw(d, 24); }
+    rkc_free(d);
+    # AGNOS gives memory in pieces of 2 MB, so 128 MB in blocks of 64 KB would be 4 GB there.
+    d = rkc_read(t_allocator(), l_text, l_len, &t_err);
+    rkc_patience(d, 100000);
+    var calls = a_calls;
+    assert_eq(l_draw(d, 24), RKC_ERR_MEMORY, "the same in blocks as they are");
+    assert_eq(a_calls - calls < 80, 1, "which are few and large");
+    _rkc_work_block = 0;
+    rkc_free(d);
+    assert_eq(alloc_used() - grown < 400000000, 1, "the global heap has no more than that either, after two times");
+    # Shapes that get larger and larger: one block serves them all.
+    l_len = 0;
+    l_add("<svg viewBox='0 0 100 100'>");
+    for (var i = 1; i < 100; i += 1) { l_add("<path d='M0 0h"); l_num(i); l_add("v99H0z'/>"); }
+    l_add("</svg>");
+    d = rkc_read(t_allocator(), l_text, l_len, &t_err);
+    kept = a_bytes;
+    a_most = 0;
+    _rkc_work_block = 65536;
+    assert_eq(l_draw(d, 1000), RKC_OK, "99 shapes of up to a million pixels");
+    _rkc_work_block = 0;
+    assert_eq(a_most - kept < 2500000, 1, "one after the other, and not all at once");
+    rkc_free(d);
+    # Layers
+    l_len = 0;
+    l_add("<svg viewBox='0 0 24 24'>");
+    l_times("<g opacity='.9'><path d='M0 0h24v24H0z'/>", 16);
+    l_add("<path d='M0 0h24v24H0z'/>");
+    l_times("</g>", 16);
+    l_add("</svg>");
+    d = rkc_read(t_allocator(), l_text, l_len, &t_err);
+    var s = sd_surface_new(2048, 2048);
+    assert_eq(rkc_draw(d, s, 0, 0, 2048, 2048, 0), RKC_ERR_MEMORY, "sixteen layers of 16 MB");
+    assert_eq(rkc_draw(d, s, 0, 0, 600, 600, 0), RKC_OK, "and sixteen small ones");
+    rkc_free(d);
+}
+
+# ---- drawings that are only large, or have many parts ----
+
+fn t_harmless() {
+    # A map: 300 areas with 40 corners and an edge each. At every size it needs less than it may have for its points
+    # alone, so that one with a hundred times as many is drawn as well.
+    l_len = 0;
+    l_add("<svg viewBox='0 0 1000 1000' stroke='#333' stroke-width='.4'>");
+    for (var i = 0; i < 300; i += 1) {
+        l_add("<path fill='red' d='M");
+        l_num(100 + i * 37 % 800);
+        l_add(" ");
+        l_num(100 + i * 59 % 800);
+        l_add("l");
+        for (var k = 0; k < 40; k += 1) {
+            var s, c = _rkc_turn(f64_from(k * 9));
+            var far: f64 = f64_from(1 + (i + k) % 3);
+            if (c < 0.0) { l_add("-"); c = -c; }
+            l_num(f64_to(c * far * 2.0));
+            l_add(" ");
+            if (s < 0.0) { l_add("-"); s = -s; }
+            l_num(f64_to(s * far * 2.0));
+            l_add(" ");
+        }
+        l_add("z'/>");
+    }
+    l_add("</svg>");
+    var map = rkc_read(t_allocator(), l_text, l_len, &t_err);
+    for (var side = 24; side < 1000; side *= 3) {
+        assert_eq(l_needs(map, side) < 300 * 41 * RKC_WORK_POINT * 3 / 4, 1,
+          "a map needs less than there is for its points");
+    }
+    rkc_free(map);
+    l_len = 0;
+    l_add("<svg viewBox='0 0 1000 1000'><g fill='none' stroke='red'>");
+    for (var i = 1; i <= 50; i += 1) { l_add("<circle cx='500' cy='500' r='"); l_num(i * 9); l_add("'/>"); }
+    l_add("</g></svg>");
+    var d = rkc_read(t_allocator(), l_text, l_len, &t_err);
+    rkc_patience(d, 200);
+    assert_eq(l_draw(d, 2000), RKC_OK, "50 circles in each other, at 2,000 pixels, in less than a fifth of a second");
+    rkc_free(d);
+    l_len = 0;
+    l_add("<svg viewBox='0 0 1000 1000'><g fill='none' stroke='red'>");
+    for (var i = 1; i <= 40; i += 1) {
+        l_add("<rect x='");
+        l_num(i * 9);
+        l_add("' y='");
+        l_num(i * 9);
+        l_add("' width='");
+        l_num(1000 - i * 18);
+        l_add("' height='");
+        l_num(1000 - i * 18);
+        l_add("'/>");
+    }
+    l_add("</g></svg>");
+    d = rkc_read(t_allocator(), l_text, l_len, &t_err);
+    rkc_patience(d, 1000);
+    assert_eq(l_draw(d, 2000), RKC_OK, "40 frames: only their sides are filled");
+    rkc_free(d);
+    d = l_svg("", "<path stroke='red' stroke-width='1e6' stroke-linecap='round' stroke-dasharray='.1' d='M0 "
+      + "0L24 24'/>", 1, "");
+    assert_eq(l_draw(d, 24), RKC_OK, "one line a million wide, in round dashes");
+    assert_eq(load8(l_cov + 300), 255, "covers all");
+    rkc_free(d);
+    # 900,000 short steps, more than sadish takes in one row: at a thousand pixels and as an icon
+    l_len = 0;
+    l_add("<svg viewBox='0 0 1000 1000'><path d='M0 500");
+    l_times("l.001 1 .001-1", 450000);
+    l_add("V0H0z'/></svg>");
+    d = rkc_read(t_allocator(), l_text, l_len, &t_err);
+    assert_eq(l_draw(d, 24), RKC_OK, "900,000 steps as an icon");
+    assert_eq((load8(l_cov + 24 * 5 + 5) == 255) && (load8(l_cov + 24 * 20 + 5) == 0), 1, "with its area above them");
+    rkc_free(d);
+}
+
+fn main() {
+    t_begin();
+    l_text = alloc(L_BIG);
+    l_cov = alloc(4100000);
+    t_costs();
+    t_patience();
+    t_slow();
+    t_large();
+    t_harmless();
+    return t_end();
+}
+var ec = main();
+sys_exit_group(ec);

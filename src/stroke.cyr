@@ -1,0 +1,680 @@
+# stroke.cyr — a stroke as an area: the pieces it consists of, each a polygon with no holes, all wound the same way,
+# which sadish then fills together.
+#
+# The pen is moved in the units of the file and its pieces go through the transform after that, so that one which is
+# stretched or slanted draws as it should; sadish's own stroker has a round pen on the screen and lines a quarter of a
+# pixel away from a curve (ADR 003 has the numbers). Ends, joins and dashes are by SVG 2.
+
+enum RkcStroke {
+    RKC_Z_MATRIX = 0;          # six f64: from the units of the file to pixels of the canvas
+    RKC_Z_HALF = 48;           # half the width
+    RKC_Z_CAP = 56;
+    RKC_Z_JOIN = 64;
+    RKC_Z_LIMIT = 72;          # f64: of the miter, squared
+    RKC_Z_BEND = 80;           # f64: 1 - the cosine of the widest angle that may be drawn without an arc
+    RKC_Z_FILL = 88;           # the callee of each piece: fn(z, count), its points in RKC_Z_POINTS
+    RKC_Z_WORK = 96;           # what may still be spent: see _rkc_g_spend
+    RKC_Z_STOP = 104;          # 1: that is used up, or there is no memory. Nothing goes on after that.
+    RKC_Z_OPEN = 112;          # 1: a line has begun
+    RKC_Z_X = 120;             # where the pen is, f64, and its direction, which has the length 1
+    RKC_Z_Y = 128;
+    RKC_Z_DX = 136;
+    RKC_Z_DY = 144;
+    RKC_Z_FROM_X = 152;        # where the line began, and its direction there
+    RKC_Z_FROM_Y = 160;
+    RKC_Z_FROM_DX = 168;
+    RKC_Z_FROM_DY = 176;
+    RKC_Z_LATE = 184;          # 1: the end at its beginning is not drawn yet, for it may be joined at the end
+    RKC_Z_DASH = 192;          # the first RkcDash of a pattern and how many. 0: an unbroken line.
+    RKC_Z_DASH_N = 200;
+    RKC_Z_DASH_PC = 208;       # f64: what one percent in it is
+    RKC_Z_DASH_UNIT = 216;     # f64: what one unit in it is, along the line
+    RKC_Z_DASH_ALL = 224;      # f64: its length along the line, twice when the count is odd
+    RKC_Z_DASH_FROM = 232;     # f64, along the line
+    RKC_Z_DASH_I = 240;        # which one of them the pen is in, and what is left of it
+    RKC_Z_DASH_LEFT = 248;
+    RKC_Z_DASHES = 256;        # how many have been drawn
+    RKC_Z_HEAD = 264;          # 1: the first dash of a part began with it. Its beginning, as RKC_Z_FROM_*
+    RKC_Z_HEAD_X = 272;
+    RKC_Z_HEAD_Y = 280;
+    RKC_Z_HEAD_DX = 288;
+    RKC_Z_HEAD_DY = 296;
+    RKC_Z_DONE = 304;          # 1: the dash ended where its line did. It waits: on a closed line the first may follow.
+    RKC_Z_LO_X = 312;          # what can be seen, in pixels of the canvas
+    RKC_Z_LO_Y = 320;
+    RKC_Z_HI_X = 328;
+    RKC_Z_HI_Y = 336;
+    RKC_Z_MARGIN = 344;        # how far a stroke reaches from its line, in pixels
+    RKC_Z_STRIP_N = 352;       # the piece that is being made longer: how many lines it is along,
+    RKC_Z_STRIP_X = 360;       # where it ends and in which direction,
+    RKC_Z_STRIP_Y = 368;
+    RKC_Z_STRIP_DX = 376;
+    RKC_Z_STRIP_DY = 384;
+    RKC_Z_STRIP = 392;         # and its points: 9 on the one side, 9 on the other
+    RKC_Z_POINTS = 680;        # 130 points, in the units of the file. ⚠ The last thing here and in a draw's memory, so
+    RKC_Z_SIZE = 2760;         # that one too many would be beyond that, where the tests see it.
+}
+const _RKC_STRIP = 8;
+
+# Work of about `n` times 10 ns: see _rkc_g_spend
+fn _rkc_z_spend(z, n): i64 {
+    n = load64(z + RKC_Z_WORK) - n;
+    store64(z + RKC_Z_WORK, n);
+    if (n < 0) { store64(z + RKC_Z_STOP, 1); }
+    return 0;
+}
+
+fn _rkc_z_piece(z, count): i64 {
+    fncall2(load64(z + RKC_Z_FILL), z, count);
+    return 0;
+}
+
+# The points of an arc around (x, y), from the corner (ax, ay) over (mx, my) to (bx, by), which are all as far away as
+# half the width, and the point in the middle. A direction between two comes from their sum, and no angle is needed.
+fn _rkc_z_fan(z, x: f64, y: f64, ax: f64, ay: f64, bx: f64, by: f64, mx: f64, my: f64): i64 {
+    var half: f64 = load64(z + RKC_Z_HALF);
+    var bend: f64 = load64(z + RKC_Z_BEND);
+    var p: *f64 = _rkc_floats(z + RKC_Z_POINTS);
+    # Halved until an arc of each part is as good as a line
+    var n = 2;
+    var c: f64 = (ax * mx + ay * my) / (half * half);
+    while ((1.0 - c > bend) && (n < 128)) {
+        c = f64_sqrt((1.0 + c) * 0.5);
+        n = n * 2;
+    }
+    p[0] = ax;
+    p[1] = ay;
+    p[n] = mx;
+    p[n + 1] = my;
+    p[n * 2] = bx;
+    p[n * 2 + 1] = by;
+    var step = n / 2;
+    while (step > 1) {
+        var i = step / 2;
+        while (i < n) {
+            var a = (i - step / 2) * 2;
+            var b = (i + step / 2) * 2;
+            var sx: f64 = p[a] + p[b];
+            var sy: f64 = p[a + 1] + p[b + 1];
+            var l: f64 = half / f64_sqrt(sx * sx + sy * sy);
+            p[i * 2] = sx * l;
+            p[i * 2 + 1] = sy * l;
+            i = i + step;
+        }
+        step = step / 2;
+    }
+    for (var i = 0; i <= n; i += 1) {
+        p[i * 2] = p[i * 2] + x;
+        p[i * 2 + 1] = p[i * 2 + 1] + y;
+    }
+    p[n * 2 + 2] = x;
+    p[n * 2 + 3] = y;
+    return _rkc_z_piece(z, n + 2);
+}
+
+# The round corner at (x, y) between the directions d and e, which have the length 1
+fn _rkc_z_round(z, x: f64, y: f64, dx: f64, dy: f64, ex: f64, ey: f64): i64 {
+    var half: f64 = load64(z + RKC_Z_HALF);
+    if (dx * ey - dy * ex > 0.0) { half = -half; }
+    var ax: f64 = -dy * half;
+    var ay: f64 = dx * half;
+    var bx: f64 = -ey * half;
+    var by: f64 = ex * half;
+    var mx: f64 = ax + bx;
+    var my: f64 = ay + by;
+    var l: f64 = f64_sqrt(mx * mx + my * my);
+    var whole: f64 = load64(z + RKC_Z_HALF);
+    if (l > whole * 0.000001) {
+        mx = mx * whole / l;
+        my = my * whole / l;
+    } else {
+        # It turns back: over the front.
+        mx = dx * whole;
+        my = dy * whole;
+    }
+    return _rkc_z_fan(z, x, y, ax, ay, bx, by, mx, my);
+}
+
+# What closes the gap at (x, y), where the direction changes from d to e
+fn _rkc_z_join(z, x: f64, y: f64, dx: f64, dy: f64, ex: f64, ey: f64): i64 {
+    var cross: f64 = dx * ey - dy * ex;
+    var dot: f64 = dx * ex + dy * ey;
+    if ((dot > 0.0) && (cross < 0.0000001) && (cross > -0.0000001)) { return 0; }
+    var join = load64(z + RKC_Z_JOIN);
+    if (join == SD_JOIN_ROUND) { return _rkc_z_round(z, x, y, dx, dy, ex, ey); }
+    var half: f64 = load64(z + RKC_Z_HALF);
+    if (cross > 0.0) { half = -half; }
+    var p: *f64 = _rkc_floats(z + RKC_Z_POINTS);
+    p[0] = x;
+    p[1] = y;
+    p[2] = x - dy * half;
+    p[3] = y + dx * half;
+    var n = 3;
+    var limit: f64 = load64(z + RKC_Z_LIMIT);
+    if ((join == SD_JOIN_MITER) && ((1.0 + dot) * limit >= 2.0) && (1.0 + dot > 0.000000001)) {
+        var k: f64 = half / (1.0 + dot);
+        p[4] = x - (dy + ey) * k;
+        p[5] = y + (dx + ex) * k;
+        n = 4;
+    }
+    p[n * 2 - 2] = x - ey * half;
+    p[n * 2 - 1] = y + ex * half;
+    return _rkc_z_piece(z, n);
+}
+
+# The end of a line at (x, y), where d points out of it
+fn _rkc_z_cap(z, x: f64, y: f64, dx: f64, dy: f64): i64 {
+    var cap = load64(z + RKC_Z_CAP);
+    if (cap == SD_CAP_BUTT) { return 0; }
+    var half: f64 = load64(z + RKC_Z_HALF);
+    var ux: f64 = dx * half;
+    var uy: f64 = dy * half;
+    if (cap == SD_CAP_ROUND) { return _rkc_z_fan(z, x, y, -uy, ux, uy, -ux, ux, uy); }
+    var p: *f64 = _rkc_floats(z + RKC_Z_POINTS);
+    p[0] = x - uy;
+    p[1] = y + ux;
+    p[2] = x - uy + ux;
+    p[3] = y + ux + uy;
+    p[4] = x + uy + ux;
+    p[5] = y - ux + uy;
+    p[6] = x + uy;
+    p[7] = y - ux;
+    return _rkc_z_piece(z, 4);
+}
+
+# The piece that was being made longer is done.
+fn _rkc_z_strip_end(z): i64 {
+    var n = load64(z + RKC_Z_STRIP_N);
+    if (n == 0) { return 0; }
+    store64(z + RKC_Z_STRIP_N, 0);
+    var s = z + RKC_Z_STRIP;
+    var p = z + RKC_Z_POINTS;
+    for (var i = 0; i <= n; i += 1) {
+        memcpy(p + i * 16, s + i * 16, 16);
+        memcpy(p + (n * 2 + 1 - i) * 16, s + (_RKC_STRIP + 1 + i) * 16, 16);
+    }
+    return _rkc_z_piece(z, n * 2 + 2);
+}
+
+# A straight piece of the line. Where it goes on from the last one without a corner it becomes a part of that: with half
+# the edges, and none across the stroke.
+fn _rkc_z_quad(z, x: f64, y: f64, dx: f64, dy: f64, tx: f64, ty: f64, ex: f64, ey: f64): i64 {
+    var half: f64 = load64(z + RKC_Z_HALF);
+    var n = load64(z + RKC_Z_STRIP_N);
+    var at: *f64 = _rkc_floats(z + RKC_Z_STRIP_X);
+    if (n > 0) {
+        if ((n == _RKC_STRIP) || (at[0] != x) || (at[1] != y) || (at[2] != dx) || (at[3] != dy)) {
+            _rkc_z_strip_end(z);
+            n = 0;
+        }
+    }
+    var l: *f64 = _rkc_floats(z + RKC_Z_STRIP);
+    var r: *f64 = _rkc_floats(z + RKC_Z_STRIP + (_RKC_STRIP + 1) * 16);
+    if (n == 0) {
+        l[0] = x - dy * half;
+        l[1] = y + dx * half;
+        r[0] = x + dy * half;
+        r[1] = y - dx * half;
+    }
+    n = n + 1;
+    l[n * 2] = tx - ey * half;
+    l[n * 2 + 1] = ty + ex * half;
+    r[n * 2] = tx + ey * half;
+    r[n * 2 + 1] = ty - ex * half;
+    at[0] = tx;
+    at[1] = ty;
+    at[2] = ex;
+    at[3] = ey;
+    store64(z + RKC_Z_STRIP_N, n);
+    return 0;
+}
+
+# The line itself from (x, y) to (tx, ty), with the directions d and e that it has there. Of a curve they are not that
+# of the line between the two, and the piece is wider on one side.
+fn _rkc_z_body(z, x: f64, y: f64, dx: f64, dy: f64, tx: f64, ty: f64, ex: f64, ey: f64): i64 {
+    if ((dx == ex) && (dy == ey)) { return _rkc_z_quad(z, x, y, dx, dy, tx, ty, ex, ey); }
+    var lx: f64 = tx - x;
+    var ly: f64 = ty - y;
+    var all: f64 = lx * lx + ly * ly;
+    var half: f64 = load64(z + RKC_Z_HALF);
+    # How much longer one side is than the line in the middle, and the other shorter
+    var turn: f64 = ((dy - ey) * lx + (ex - dx) * ly) * half;
+    var bend: f64 = load64(z + RKC_Z_BEND);
+    if ((turn < all) && (turn > -all) && (1.0 - dx * ex - dy * ey <= bend * 2.0)) {
+        return _rkc_z_quad(z, x, y, dx, dy, tx, ty, ex, ey);
+    }
+    # The curve turns within the width of the pen, or has a cusp: a straight piece, and a round corner at each end
+    var l: f64 = f64_sqrt(all);
+    lx = lx / l;
+    ly = ly / l;
+    _rkc_z_round(z, x, y, dx, dy, lx, ly);
+    _rkc_z_quad(z, x, y, lx, ly, tx, ty, lx, ly);
+    return _rkc_z_round(z, tx, ty, lx, ly, ex, ey);
+}
+
+# ---- an unbroken line, or one dash ----
+
+fn _rkc_z_to(z, x: f64, y: f64, dx: f64, dy: f64, tx: f64, ty: f64, ex: f64, ey: f64): i64 {
+    if (load64(z + RKC_Z_OPEN) == 0) {
+        store64(z + RKC_Z_OPEN, 1);
+        store64(z + RKC_Z_FROM_X, x);
+        store64(z + RKC_Z_FROM_Y, y);
+        store64(z + RKC_Z_FROM_DX, dx);
+        store64(z + RKC_Z_FROM_DY, dy);
+    } else {
+        _rkc_z_join(z, x, y, load64(z + RKC_Z_DX), load64(z + RKC_Z_DY), dx, dy);
+    }
+    _rkc_z_body(z, x, y, dx, dy, tx, ty, ex, ey);
+    store64(z + RKC_Z_X, tx);
+    store64(z + RKC_Z_Y, ty);
+    store64(z + RKC_Z_DX, ex);
+    store64(z + RKC_Z_DY, ey);
+    return 0;
+}
+
+# The line ends here, with both its ends or with the last joined to the first.
+fn _rkc_z_end(z, closed): i64 {
+    if (load64(z + RKC_Z_OPEN) == 0) { return 0; }
+    store64(z + RKC_Z_OPEN, 0);
+    var x: f64 = load64(z + RKC_Z_FROM_X);
+    var y: f64 = load64(z + RKC_Z_FROM_Y);
+    var dx: f64 = load64(z + RKC_Z_FROM_DX);
+    var dy: f64 = load64(z + RKC_Z_FROM_DY);
+    if (closed == 1) { return _rkc_z_join(z, x, y, load64(z + RKC_Z_DX), load64(z + RKC_Z_DY), dx, dy); }
+    if (load64(z + RKC_Z_LATE) == 1) {
+        store64(z + RKC_Z_LATE, 0);
+        store64(z + RKC_Z_HEAD, 1);
+        memcpy(z + RKC_Z_HEAD_X, z + RKC_Z_FROM_X, 32);
+    } else {
+        _rkc_z_cap(z, x, y, -dx, -dy);
+    }
+    return _rkc_z_cap(z, load64(z + RKC_Z_X), load64(z + RKC_Z_Y), load64(z + RKC_Z_DX), load64(z + RKC_Z_DY));
+}
+
+# ---- dashes ----
+
+fn _rkc_dash_on(z): i64 { return (load64(z + RKC_Z_DASH_I) & 1) == 0; }
+
+# So many pixels and so many percent of a pattern, along the line
+fn _rkc_dash_along(z, length: f64, pc: f64): f64 {
+    var one: f64 = load64(z + RKC_Z_DASH_PC);
+    var unit: f64 = load64(z + RKC_Z_DASH_UNIT);
+    return (length + pc * one) * unit;
+}
+
+fn _rkc_dash_length(z, i): f64 {
+    var e: *f64 = _rkc_floats(load64(z + RKC_Z_DASH) + i % load64(z + RKC_Z_DASH_N) * RKC_H_SIZE);
+    return _rkc_dash_along(z, e[0], e[1]);
+}
+
+# How long the pattern is before its dash `i`. An odd number of them counts twice: then `i` goes on into the second.
+fn _rkc_dash_before(z, i): f64 {
+    var n = load64(z + RKC_Z_DASH_N);
+    var more: f64 = 0.0;
+    if (i > n) {
+        i = i - n;
+        more = load64(z + RKC_Z_DASH_ALL);
+        more = more * 0.5;
+    }
+    var e: *f64 = _rkc_floats(load64(z + RKC_Z_DASH) + i * RKC_H_SIZE);
+    return _rkc_dash_along(z, e[2], e[3]) + more;
+}
+
+fn _rkc_dash_count(z): i64 {
+    var n = load64(z + RKC_Z_DASH_N);
+    return n << (n & 1);
+}
+
+# The pen goes to the place `at` of the pattern, which is less than all of it: into the first dash or gap that begins
+# there or ends behind it. ⚠ A file can have a million dashes in a pattern, and as many parts that begin far along it.
+# So it is found by halves.
+fn _rkc_dash_place(z, at: f64): i64 {
+    var lo = 0;
+    var hi = _rkc_dash_count(z) - 1;
+    while (lo < hi) {
+        var mid = (lo + hi) / 2;
+        var here = (at < _rkc_dash_before(z, mid + 1)) || (at <= _rkc_dash_before(z, mid));
+        if (here == 1) { hi = mid; } else { lo = mid + 1; }
+    }
+    var left: f64 = _rkc_dash_length(z, lo) - (at - _rkc_dash_before(z, lo));
+    if (left < 0.0) { left = 0.0; }
+    store64(z + RKC_Z_DASH_I, lo);
+    store64(z + RKC_Z_DASH_LEFT, left);
+    return 0;
+}
+
+# The pen goes `far` along the pattern without drawing.
+fn _rkc_dash_skip(z, far: f64): i64 {
+    if (far <= 0.0) { return 0; }
+    var left: f64 = load64(z + RKC_Z_DASH_LEFT);
+    if (far < left) { left = left - far; store64(z + RKC_Z_DASH_LEFT, left); return 0; }
+    var from: f64 = _rkc_dash_before(z, load64(z + RKC_Z_DASH_I) + 1);
+    return _rkc_dash_place(z, f64_fmod(from + (far - left), load64(z + RKC_Z_DASH_ALL)));
+}
+
+# At the beginning of each part the pattern begins anew.
+fn _rkc_dash_begin(z): i64 {
+    store64(z + RKC_Z_HEAD, 0);
+    _rkc_z_spend(z, 80);
+    var from: f64 = load64(z + RKC_Z_DASH_FROM);
+    var all: f64 = load64(z + RKC_Z_DASH_ALL);
+    from = f64_fmod(from, all);
+    if (from < 0.0) { from = from + all; }
+    if (from >= all) { from = 0.0; }
+    _rkc_dash_place(z, from);
+    store64(z + RKC_Z_LATE, _rkc_dash_on(z));
+    return 0;
+}
+
+# What of the line from p to q can be seen, with a stroke's width around it: two places between 0 and 1, the first
+# being the larger when it is nothing.
+fn _rkc_z_seen(z, x: f64, y: f64, lx: f64, ly: f64): (f64, f64) {
+    var m: *f64 = _rkc_floats(z + RKC_Z_MATRIX);
+    var edge: f64 = load64(z + RKC_Z_MARGIN);
+    edge = edge + 1.0;
+    var from: f64 = 0.0;
+    var to: f64 = 1.0;
+    for (var i = 0; i < 2; i += 1) {
+        var at: f64 = m[i] * x + m[i + 2] * y + m[i + 4];
+        var by: f64 = m[i] * lx + m[i + 2] * ly;
+        var lo: f64 = load64(z + RKC_Z_LO_X + i * 8);
+        var hi: f64 = load64(z + RKC_Z_HI_X + i * 8);
+        lo = lo - edge - at;
+        hi = hi + edge - at;
+        if ((by < 0.000000001) && (by > -0.000000001)) {
+            if ((lo > 0.0) || (hi < 0.0)) { return (1.0, 0.0); }
+            continue;
+        }
+        var a: f64 = lo / by;
+        var b: f64 = hi / by;
+        if (a > b) { var t: f64 = a; a = b; b = t; }
+        if (a > from) { from = a; }
+        if (b < to) { to = b; }
+    }
+    return (from, to);
+}
+
+# A dash that ended at a corner has nobody to follow it.
+fn _rkc_dash_done(z): i64 {
+    if (load64(z + RKC_Z_DONE) == 0) { return 0; }
+    store64(z + RKC_Z_DONE, 0);
+    return _rkc_z_end(z, 0);
+}
+
+# From (x, y) to (tx, ty) along the pattern
+fn _rkc_dash_to(z, x: f64, y: f64, dx: f64, dy: f64, tx: f64, ty: f64, ex: f64, ey: f64): i64 {
+    var lx: f64 = tx - x;
+    var ly: f64 = ty - y;
+    var all: f64 = f64_sqrt(lx * lx + ly * ly);
+    if (all <= 0.0) { return 0; }
+    _rkc_dash_done(z);
+    var from, to = _rkc_z_seen(z, x, y, lx, ly);
+    if (from >= to) {
+        _rkc_z_end(z, 0);
+        store64(z + RKC_Z_LATE, 0);
+        return _rkc_dash_skip(z, all);
+    }
+    if (from > 0.0) {
+        _rkc_z_end(z, 0);
+        store64(z + RKC_Z_LATE, 0);
+        _rkc_dash_skip(z, all * from);
+    }
+    var px: f64 = x + lx * from;
+    var py: f64 = y + ly * from;
+    var at: f64 = all * from;
+    var end: f64 = all * to;
+    var ax: f64 = dx;
+    var ay: f64 = dy;
+    if (from > 0.0) { ax = lx / all; ay = ly / all; }
+    # Two places so near to each other are one: a dash that ends at a corner has no part after it.
+    var near: f64 = all * 0.000000001;
+    loop {
+        var left: f64 = load64(z + RKC_Z_DASH_LEFT);
+        var n: f64 = at + left;
+        if (n > end + near) { break; }
+        if (n > end - near) { n = end; }
+        var t: f64 = n / all;
+        var qx: f64 = x + lx * t;
+        var qy: f64 = y + ly * t;
+        # The direction between the two ends of the line, as the curve has it there
+        var bx: f64 = dx + (ex - dx) * t;
+        var by: f64 = dy + (ey - dy) * t;
+        var l: f64 = f64_sqrt(bx * bx + by * by);
+        if (l > 0.001) { bx = bx / l; by = by / l; } else { bx = lx / all; by = ly / all; }
+        if (_rkc_dash_on(z) == 1) {
+            if (left > 0.0) { _rkc_z_to(z, px, py, ax, ay, qx, qy, bx, by); } elif (load64(z + RKC_Z_OPEN) == 0) {
+                # One of no length is its two ends.
+                _rkc_z_cap(z, qx, qy, -bx, -by);
+                _rkc_z_cap(z, qx, qy, bx, by);
+                store64(z + RKC_Z_LATE, 0);
+            }
+            if (n == all) { store64(z + RKC_Z_DONE, 1); } else { _rkc_z_end(z, 0); }
+            store64(z + RKC_Z_DASHES, load64(z + RKC_Z_DASHES) + 1);
+            if ((load64(z + RKC_Z_DASHES) > RKC_MAX_DASHES) || (load64(z + RKC_Z_STOP) == 1)) { return 0; }
+        }
+        _rkc_z_spend(z, 10);
+        var i = load64(z + RKC_Z_DASH_I) + 1;
+        if (i >= _rkc_dash_count(z)) { i = 0; }
+        store64(z + RKC_Z_DASH_I, i);
+        store64(z + RKC_Z_DASH_LEFT, _rkc_dash_length(z, i));
+        at = n;
+        px = qx;
+        py = qy;
+        ax = bx;
+        ay = by;
+    }
+    var rest: f64 = end - at;
+    var ox: f64 = ex;
+    var oy: f64 = ey;
+    if (to < 1.0) { ox = lx / all; oy = ly / all; }
+    if ((_rkc_dash_on(z) == 1) && (rest > 0.0)) {
+        _rkc_z_to(z, px, py, ax, ay, x + lx * to, y + ly * to, ox, oy);
+    }
+    _rkc_dash_skip(z, rest);
+    if (to < 1.0) {
+        _rkc_z_end(z, 0);
+        _rkc_dash_skip(z, all - end);
+    }
+    return 0;
+}
+
+fn _rkc_dash_end(z, closed): i64 {
+    store64(z + RKC_Z_DONE, 0);
+    if ((closed == 1) && (load64(z + RKC_Z_OPEN) == 1)) {
+        if (load64(z + RKC_Z_LATE) == 1) {
+            # It never ended: one line all around
+            store64(z + RKC_Z_LATE, 0);
+            return _rkc_z_end(z, 1);
+        }
+        if (load64(z + RKC_Z_HEAD) == 1) {
+            # The last one goes over into the first.
+            store64(z + RKC_Z_HEAD, 0);
+            _rkc_z_join(z, load64(z + RKC_Z_HEAD_X), load64(z + RKC_Z_HEAD_Y), load64(z + RKC_Z_DX),
+              load64(z + RKC_Z_DY),
+              load64(z + RKC_Z_HEAD_DX), load64(z + RKC_Z_HEAD_DY));
+            var fx: f64 = load64(z + RKC_Z_FROM_X);
+            var fy: f64 = load64(z + RKC_Z_FROM_Y);
+            store64(z + RKC_Z_OPEN, 0);
+            var bx: f64 = load64(z + RKC_Z_FROM_DX);
+            var by: f64 = load64(z + RKC_Z_FROM_DY);
+            return _rkc_z_cap(z, fx, fy, -bx, -by);
+        }
+    }
+    store64(z + RKC_Z_LATE, 0);
+    _rkc_z_end(z, 0);
+    if (load64(z + RKC_Z_HEAD) == 1) {
+        store64(z + RKC_Z_HEAD, 0);
+        var hx: f64 = load64(z + RKC_Z_HEAD_DX);
+        var hy: f64 = load64(z + RKC_Z_HEAD_DY);
+        _rkc_z_cap(z, load64(z + RKC_Z_HEAD_X), load64(z + RKC_Z_HEAD_Y), -hx, -hy);
+    }
+    return 0;
+}
+
+# ---- an outline ----
+
+fn _rkc_z_line(z, x: f64, y: f64, dx: f64, dy: f64, tx: f64, ty: f64, ex: f64, ey: f64): i64 {
+    if (load64(z + RKC_Z_DASH_N) == 0) { return _rkc_z_to(z, x, y, dx, dy, tx, ty, ex, ey); }
+    return _rkc_dash_to(z, x, y, dx, dy, tx, ty, ex, ey);
+}
+
+# The direction from a to b with the length 1, or (0, 0) when they are one point
+fn _rkc_way(ax: f64, ay: f64, bx: f64, by: f64): (f64, f64) {
+    var dx: f64 = bx - ax;
+    var dy: f64 = by - ay;
+    var l: f64 = f64_sqrt(dx * dx + dy * dy);
+    if (l > 0.0) { return (dx / l, dy / l); }
+    return (0.0, 0.0);
+}
+
+# A curve with the points `v`, in the units of the file. 0 when all of them are one.
+fn _rkc_z_curve(z, v: *f64, count): i64 {
+    # Its directions at the two ends: to the first point that is another, and from the last one
+    var last = count * 2 - 2;
+    var sx: f64 = 0.0;
+    var sy: f64 = 0.0;
+    var ex: f64 = 0.0;
+    var ey: f64 = 0.0;
+    for (var i = 1; i < count; i += 1) {
+        if ((sx == 0.0) && (sy == 0.0)) {
+            var ax, ay = _rkc_way(v[0], v[1], v[i * 2], v[i * 2 + 1]);
+            sx = ax;
+            sy = ay;
+        }
+        if ((ex == 0.0) && (ey == 0.0)) {
+            var bx, by = _rkc_way(v[last - i * 2], v[last - i * 2 + 1], v[last], v[last + 1]);
+            ex = bx;
+            ey = by;
+        }
+    }
+    if ((sx == 0.0) && (sy == 0.0)) { return 0; }
+    # As many lines as the curve needs, and as many as its turning does with the width
+    var m: *f64 = _rkc_floats(z + RKC_Z_MATRIX);
+    var w: f64[8];
+    var turn: f64 = 0.0;
+    var px: f64 = sx;
+    var py: f64 = sy;
+    for (var i = 0; i < count; i += 1) {
+        w[i * 2] = _rkc_tame(m[0] * v[i * 2] + m[2] * v[i * 2 + 1] + m[4]);
+        w[i * 2 + 1] = _rkc_tame(m[1] * v[i * 2] + m[3] * v[i * 2 + 1] + m[5]);
+        if (i > 0) {
+            var qx, qy = _rkc_way(v[i * 2 - 2], v[i * 2 - 1], v[i * 2], v[i * 2 + 1]);
+            if ((qx != 0.0) || (qy != 0.0)) {
+                turn = turn + f64_sqrt((qx - px) * (qx - px) + (qy - py) * (qy - py));
+                px = qx;
+                py = qy;
+            }
+        }
+    }
+    var steps = _rkc_steps(&w, count);
+    var bend: f64 = load64(z + RKC_Z_BEND);
+    var more: f64 = turn * 1.1 / f64_sqrt(bend * 2.0);
+    if (more > 200.0) { more = 200.0; }
+    if (f64_to(more) + 1 > steps) { steps = f64_to(more) + 1; }
+    var x: f64 = v[0];
+    var y: f64 = v[1];
+    var dx: f64 = sx;
+    var dy: f64 = sy;
+    for (var s = 1; s <= steps; s += 1) {
+        _rkc_z_spend(z, 30);
+        if (load64(z + RKC_Z_STOP) == 1) { return 1; }
+        var tx: f64 = v[last];
+        var ty: f64 = v[last + 1];
+        var fx: f64 = ex;
+        var fy: f64 = ey;
+        if (s < steps) {
+            var t: f64 = f64_from(s) / f64_from(steps);
+            var ax, ay = _rkc_curve_at(v, count, t);
+            tx = ax;
+            ty = ay;
+            # The direction there is that between the two points of the curve of one degree less.
+            var u: f64 = 1.0 - t;
+            var gx: f64 = u * (v[2] - v[0]) + t * (v[4] - v[2]);
+            var gy: f64 = u * (v[3] - v[1]) + t * (v[5] - v[3]);
+            if (count == 4) {
+                gx = u * gx + t * (u * (v[4] - v[2]) + t * (v[6] - v[4]));
+                gy = u * gy + t * (u * (v[5] - v[3]) + t * (v[7] - v[5]));
+            }
+            var bx, by = _rkc_way(0.0, 0.0, gx, gy);
+            fx = bx;
+            fy = by;
+            if ((bx == 0.0) && (by == 0.0)) { fx = dx; fy = dy; }
+        }
+        if ((tx == x) && (ty == y)) { continue; }
+        _rkc_z_line(z, x, y, dx, dy, tx, ty, fx, fy);
+        x = tx;
+        y = ty;
+        dx = fx;
+        dy = fy;
+    }
+    return 1;
+}
+
+# One part of an outline is over. `drawn`: 1 when something had a length, 0 when there was only a point; `closed`
+fn _rkc_z_part(z, drawn, lines, closed, x: f64, y: f64): i64 {
+    if (drawn == 1) {
+        if (load64(z + RKC_Z_DASH_N) > 0) { return _rkc_dash_end(z, closed); }
+        return _rkc_z_end(z, closed);
+    }
+    if ((lines == 0) && (closed == 0)) { return 0; }
+    if (load64(z + RKC_Z_DASH_N) > 0) { if (_rkc_dash_on(z) == 0) { return 0; } }
+    # A line of no length is a dot, when its ends are more than nothing.
+    _rkc_z_cap(z, x, y, -1.0, 0.0);
+    return _rkc_z_cap(z, x, y, 1.0, 0.0);
+}
+
+# The outline into pieces. With `first`, its points go through that transform before the pen meets them: so a stroke
+# keeps its width on the screen. 0 when there were too many dashes, or when it stopped: see RKC_Z_STOP.
+fn _rkc_z_trace(z, verbs, count, points: *f64, first: *f64): i64 {
+    var v: f64[8];
+    var at = 0;
+    var fx: f64 = 0.0;
+    var fy: f64 = 0.0;
+    var open = 0;
+    var drawn = 0;
+    var lines = 0;
+    for (var i = 0; i < count; i += 1) {
+        _rkc_z_spend(z, 5);
+        if (load64(z + RKC_Z_STOP) == 1) { return 0; }
+        var verb = load8(verbs + i);
+        var k = 1;
+        if (verb == RKC_CLOSE) { k = 0; } elif (verb == RKC_QUAD) { k = 2; } elif (verb == RKC_CUBIC) { k = 3; }
+        for (var j = 0; j < k * 2; j += 2) {
+            var x: f64 = points[at + j];
+            var y: f64 = points[at + j + 1];
+            v[j + 2] = first[0] * x + first[2] * y + first[4];
+            v[j + 3] = first[1] * x + first[3] * y + first[5];
+        }
+        at = at + k * 2;
+        if (verb == RKC_MOVE) {
+            if (open == 1) { _rkc_z_part(z, drawn, lines, 0, fx, fy); }
+            fx = v[2];
+            fy = v[3];
+            open = 1;
+            drawn = 0;
+            lines = 0;
+            if (load64(z + RKC_Z_DASH_N) > 0) { _rkc_dash_begin(z); }
+        } elif ((verb == RKC_LINE) || (verb == RKC_CLOSE)) {
+            if (k == 0) { v[2] = fx; v[3] = fy; } else { lines = 1; }
+            var dx, dy = _rkc_way(v[0], v[1], v[2], v[3]);
+            if ((dx != 0.0) || (dy != 0.0)) {
+                _rkc_z_line(z, v[0], v[1], dx, dy, v[2], v[3], dx, dy);
+                drawn = 1;
+            }
+            if (k == 0) {
+                _rkc_z_part(z, drawn, lines, 1, fx, fy);
+                open = 0;
+                k = 1;
+            }
+        } else {
+            lines = 1;
+            if (_rkc_z_curve(z, &v, k + 1) == 1) { drawn = 1; }
+        }
+        v[0] = v[k * 2];
+        v[1] = v[k * 2 + 1];
+        if (load64(z + RKC_Z_DASHES) > RKC_MAX_DASHES) { return 0; }
+    }
+    if (open == 1) { _rkc_z_part(z, drawn, lines, 0, fx, fy); }
+    _rkc_z_strip_end(z);
+    return 1;
+}

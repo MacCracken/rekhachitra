@@ -1,0 +1,134 @@
+# rekhachitra.bcyr — what an icon costs: to read, and to draw at the sizes that programs draw icons in. And a map.
+#
+#   cyrius bench tests/rekhachitra.bcyr
+#
+# The files are made here. The two icons are of the two common kinds: strokes of one width on a field of 24 units, and
+# one outline with curves on a field of 16. What counts is the least of many runs: the others were disturbed.
+include "lib/freelist.cyr"
+include "src/lib.cyr"
+
+const B_CLOCK = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" "
+    + "fill=\"none\" "
+    + "stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" "
+    + "cy=\"12\" r=\"10\"/><polyline points=\"12 6 12 12 16 14\"/></svg>";
+const B_FOLDER = "<svg xmlns=\"http://www.w3.org/2000/svg\" height=\"16px\" viewBox=\"0 0 16 16\" "
+    + "width=\"16px\"><path d=\"m 3 1 "
+    + "c -1.644531 0 -3 1.355469 -3 3 v 8 c 0 1.644531 1.355469 3 3 3 h 10 c 1.644531 0 3 -1.355469 3 -3 v -6 c 0 "
+    + "-1.644531 "
+    + "-1.355469 -3 -3 -3 h -3.585938 l -1.707031 -1.707031 c -0.1875 -0.1875 -0.441406 -0.292969 -0.707031 "
+    + "-0.292969 z m 0 2 h "
+    + "3.585938 l 1.707031 1.707031 c 0.1875 0.1875 0.441406 0.292969 0.707031 0.292969 h 4 c 0.570312 0 1 "
+    + "0.429688 1 1 v 6 c 0 "
+    + "0.570312 -0.429688 1 -1 1 h -10 c -0.570312 0 -1 -0.429688 -1 -1 v -8 c 0 -0.570312 0.429688 -1 1 -1 z m 0 0\" "
+    + "fill=\"#2e3436\"/></svg>";
+
+var b_surface = 0;
+
+fn b_say(s): i64 { return sys_write(1, s, strlen(s)); }
+
+# One line: what, and the least of `n` runs in microseconds
+fn b_line(what, ns): i64 {
+    b_say(what);
+    b_say(": ");
+    print_num(ns / 1000);
+    b_say(".");
+    print_num(ns % 1000 / 100);
+    b_say(" us\n");
+    return 0;
+}
+
+fn b_read(what, src, n, times): i64 {
+    var best = 1 << 60;
+    for (var i = 0; i < times; i += 1) {
+        var t = sys_clock_monotonic_ns();
+        var d = rkc_read(fl_allocator(), src, n, 0);
+        t = sys_clock_monotonic_ns() - t;
+        if (t < best) { best = t; }
+        if (d == 0) { b_say("refused\n"); return 1; }
+        rkc_free(d);
+    }
+    return b_line(what, best);
+}
+
+fn b_draw(what, src, n, side, times): i64 {
+    var best = 1 << 60;
+    var d = rkc_read(fl_allocator(), src, n, 0);
+    for (var i = 0; i < times; i += 1) {
+        var t = sys_clock_monotonic_ns();
+        var e = rkc_draw(d, b_surface, 0, 0, side, side, 0);
+        t = sys_clock_monotonic_ns() - t;
+        if (t < best) { best = t; }
+        if (e != RKC_OK) { b_say("not drawn\n"); return 1; }
+    }
+    rkc_free(d);
+    return b_line(what, best);
+}
+
+var b_seed = 1;
+fn b_dice(n): i64 {
+    b_seed = b_seed * 6364136223846793005 + 1442695040888963407;
+    return (b_seed >> 33) % n;
+}
+
+var b_text = 0;
+var b_len = 0;
+fn b_add(s): i64 { var n = strlen(s); memcpy(b_text + b_len, s, n); b_len = b_len + n; return 0; }
+fn b_num(v): i64 {
+    if (v < 0) { b_add("-"); v = 0 - v; }
+    var t: u8[24];
+    t[23] = 0;
+    var i = 23;
+    do { i = i - 1; t[i] = 48 + v % 10; v = v / 10; } while (v > 0);
+    return b_add(&t + i);
+}
+
+# 9,000 areas with 40 corners and an edge, on a field of 10,000 units: 2.5 MB, which covers the field about four times
+fn b_map(): i64 {
+    b_text = alloc(6000000);
+    b_add("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10000 10000' stroke='#333' stroke-width='4'>");
+    for (var i = 0; i < 9000; i += 1) {
+        b_add("<path fill='#");
+        b_num(100000 + b_dice(899999));
+        b_add("' d='M");
+        b_num(b_dice(10000));
+        b_add(" ");
+        b_num(b_dice(10000));
+        b_add("l");
+        var r = 1 + b_dice(5);
+        for (var k = 0; k < 39; k += 1) {
+            var s, c = _rkc_turn(f64_from(k * 9));
+            b_num(f64_to(c * f64_from(r * (5 + b_dice(5)))));
+            b_add(" ");
+            b_num(f64_to(s * f64_from(r * (5 + b_dice(5)))));
+            b_add(" ");
+        }
+        b_add("z'/>");
+    }
+    return b_add("</svg>");
+}
+
+fn main() {
+    alloc_init();
+    fl_init();
+    b_surface = sd_surface_new(1000, 1000);
+    sd_clear(b_surface, 0xFFFFFF);
+    b_read("clock, 3 strokes, 256 bytes: read", B_CLOCK, strlen(B_CLOCK), 2000);
+    b_draw("clock at 16 px", B_CLOCK, strlen(B_CLOCK), 16, 2000);
+    b_draw("clock at 24 px", B_CLOCK, strlen(B_CLOCK), 24, 2000);
+    b_draw("clock at 44 px", B_CLOCK, strlen(B_CLOCK), 44, 1000);
+    b_draw("clock at 256 px", B_CLOCK, strlen(B_CLOCK), 256, 100);
+    b_read("folder, one outline, 593 bytes: read", B_FOLDER, strlen(B_FOLDER), 2000);
+    b_draw("folder at 16 px", B_FOLDER, strlen(B_FOLDER), 16, 2000);
+    b_draw("folder at 24 px", B_FOLDER, strlen(B_FOLDER), 24, 2000);
+    b_draw("folder at 44 px", B_FOLDER, strlen(B_FOLDER), 44, 1000);
+    b_draw("folder at 256 px", B_FOLDER, strlen(B_FOLDER), 256, 100);
+    b_map();
+    print_num(b_len);
+    b_say(" bytes of a map, 9,000 areas and 360,000 lines\n");
+    b_read("map: read", b_text, b_len, 5);
+    b_draw("map at 256 px", b_text, b_len, 256, 3);
+    b_draw("map at 1000 px", b_text, b_len, 1000, 3);
+    return 0;
+}
+var ec = main();
+sys_exit_group(ec);

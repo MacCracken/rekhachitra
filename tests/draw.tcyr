@@ -1,0 +1,1007 @@
+# draw.tcyr — pixels, where they follow from the geometry: a rectangle on whole pixels, an edge on half of one. What
+# needs a browser to know is in pictures.tcyr. Also: surfaces with an alpha and without, and what is asked for
+# wrongly.
+include "tests/help.cyr"
+
+var cov = 0;
+var d_w = 0;
+
+# Draws an svg of 40 x 40 units with `inner` at w x h as coverage.
+fn d_cov(inner, w, h): i64 {
+    var d = t_svg(inner);
+    if (d == 0) { assert_eq(rkc_err_code(&t_err), 0, inner); return 0; }
+    memset(cov, 77, w * h + w * 9);
+    d_w = w;
+    var e = rkc_coverage(d, cov, w, w, h);
+    rkc_free(d);
+    for (var i = 0; i < w * 9; i += 1) {
+        if (load8(cov + w * h + i) != 77) { assert_eq(0, 1, "a byte behind the last one"); break; }
+    }
+    return e;
+}
+
+fn at(x, y): i64 { return load8(cov + y * d_w + x); }
+
+# Every pixel of x0 <= x < x1, y0 <= y < y1 is full, and no other one has anything.
+fn d_box(x0, y0, x1, y1, h, name): i64 {
+    var wrong = 0;
+    for (var y = 0; y < h; y += 1) {
+        for (var x = 0; x < d_w; x += 1) {
+            var want = 0;
+            if ((x >= x0) && (x < x1) && (y >= y0) && (y < y1)) { want = 255; }
+            if (at(x, y) != want) { wrong = wrong + 1; }
+        }
+    }
+    return assert_eq(wrong, 0, name);
+}
+
+# The sum of all coverage in hundredths of a pixel
+fn d_ink(h): i64 {
+    var sum = 0;
+    for (var i = 0; i < d_w * h; i += 1) { sum = sum + load8(cov + i); }
+    return (sum * 100 + 127) / 255;
+}
+
+fn t_boxes() {
+    d_cov("<rect x='5' y='7' width='10' height='20'/>", 40, 40);
+    d_box(5, 7, 15, 27, 40, "a rect at its own size");
+    d_cov("<rect x='5' y='7' width='10' height='20'/>", 80, 80);
+    d_box(10, 14, 30, 54, 80, "and twice as large");
+    d_cov("<rect x='5' y='7' width='10' height='20'/>", 400, 400);
+    d_box(50, 70, 150, 270, 400, "and ten times, by sadish's other engine");
+    d_cov("<path d='M5 7h10v20h-10zM20 7h10v20h-10z'/>", 400, 400);
+    assert_eq(at(49, 100) + at(150, 100) + at(199, 100) + at(300, 100), 0, "two parts, large: nothing beside them");
+    assert_eq(at(50, 100) + at(149, 100) + at(200, 100) + at(299, 100), 1020, "and both full");
+    d_cov("<path d='M5 5h30v30h-30z M10 10v20h20v-20z'/>", 40, 40);
+    assert_eq((at(20, 20) == 0) && (at(7, 20) == 255), 1, "a hole that goes the other way around");
+    d_cov("<path d='M5 5h30v30h-30z M10 10h20v20h-20z'/>", 40, 40);
+    assert_eq(at(20, 20), 255, "one that goes the same way is none");
+    d_cov("<path fill-rule='evenodd' d='M5 5h30v30h-30z M10 10h20v20h-20z'/>", 40, 40);
+    assert_eq((at(20, 20) == 0) && (at(7, 20) == 255), 1, "but with evenodd it is");
+    # Two halves of one pixel that go around in opposite ways are a whole one.
+    d_cov("<path d='M5 5h10.3v10h-10.3z M15.3 5v10h10v-10z'/>", 40, 40);
+    assert_eq(at(15, 10), 255, "two parts that meet within a pixel, the one against the other");
+    # Bars that lie along the rows, each with its edges elsewhere in a pixel: what is there of each is exact.
+    d_cov("<path d='M5 5.1h30v3h-30zM5 15.35h30v3h-30zM5 25.8h30v3h-30z'/>", 40, 40);
+    t_near(at(20, 5), 230, 1, "nine tenths of a pixel");
+    t_near(at(20, 15), 166, 1, "0.65 of one");
+    t_near(at(20, 25), 51, 1, "and a fifth");
+    d_cov("<path stroke='red' fill='none' stroke-width='3' d='M5 10.3h30'/>", 40, 40);
+    t_near(at(20, 8), 51, 1, "a stroke as well: a fifth above");
+    t_near(at(20, 11), 204, 1, "and four below");
+    d_cov("<rect x='5.5' y='7' width='10' height='10'/>", 40, 40);
+    t_near(at(5, 10), 128, 1, "half a pixel at the left");
+    t_near(at(15, 10), 128, 1, "and at the right");
+    assert_eq(at(10, 10), 255, "between them it is full");
+    d_cov("<rect x='5' y='7.5' width='10' height='10'/>", 40, 40);
+    t_near(at(10, 7), 128, 1, "half a pixel above");
+    d_cov("<rect x='5' y='5' width='9' height='9' shape-rendering='crispEdges'/>", 44, 44);
+    var between = 0;
+    for (var i = 0; i < 44 * 44; i += 1) { if ((load8(cov + i) + 1) % 256 > 1) { between = between + 1; } }
+    assert_eq(between, 0, "crispEdges: every pixel is there or is not");
+    d_cov("<path d='M0 0L40 0 40 40z'/>", 40, 40);
+    t_near(d_ink(40), 80000, 300, "half of the picture is a triangle");
+    d_cov("<circle cx='20' cy='20' r='15'/>", 40, 40);
+    t_near(d_ink(40), 70686, 300, "a circle has pi r r");
+    d_cov("<circle cx='20' cy='20' r='15'/>", 400, 400);
+    t_near(d_ink(400), 7068583, 7000, "a large one as well");
+    d_cov("<ellipse cx='20' cy='20' rx='15' ry='5'/>", 40, 40);
+    t_near(d_ink(40), 23562, 200, "and an ellipse pi a b");
+}
+
+fn t_strokes() {
+    d_cov("<path d='M10 20h20' stroke='red' stroke-width='6'/>", 40, 40);
+    d_box(10, 17, 30, 23, 40, "ends that are cut off");
+    d_cov("<path d='M10 20h20' stroke='red' stroke-width='6' stroke-linecap='square'/>", 40, 40);
+    d_box(7, 17, 33, 23, 40, "square ones go on for half the width");
+    d_cov("<path d='M10 20h20' stroke='red' stroke-width='6' stroke-linecap='round'/>", 40, 40);
+    t_near(d_ink(40), 12000 + 2827, 60, "round ones are two halves of a circle");
+    d_cov("<path d='M10 20h20' stroke='red' stroke-width='6' stroke-linecap='round'/>", 400, 400);
+    t_near(d_ink(400), 1200000 + 282743, 1500, "large as well");
+    d_cov("<path d='M5 5L35 35' stroke='red' stroke-width='4'/>", 400, 400);
+    t_near(d_ink(400), 1697056, 2000, "a slanted one, across many rows");
+    d_cov("<path d='M35 5L5 35' stroke='red' stroke-width='4'/>", 400, 400);
+    t_near(d_ink(400), 1697056, 2000, "and the other way");
+    d_cov("<path d='M10 10h20v20h-20z' stroke='red' stroke-width='4' fill='none'/>", 40, 40);
+    assert_eq(at(8, 8) + at(31, 8) + at(31, 31) + at(8, 31), 1020, "mitred corners");
+    assert_eq(d_ink(40), 32000, "and the frame is 24 x 24 - 16 x 16");
+    d_cov("<path d='M10 10h20v20h-20z' stroke='red' stroke-width='4' fill='none' stroke-linejoin='bevel'/>", 40, 40);
+    t_near(d_ink(40), 32000 - 800, 40, "beveled ones lack half of each corner");
+    d_cov("<path d='M10 10h20v20h-20z' stroke='red' stroke-width='4' fill='none' stroke-linejoin='round'/>", 40, 40);
+    t_near(d_ink(40), 32000 - 1600 + 1257, 50, "round ones have a quarter of a circle in each");
+    d_cov("<path d='M10 10h20v20h-20v-20' stroke='red' stroke-width='4' fill='none'/>", 40, 40);
+    assert_eq(at(8, 8), 0, "a line that comes back without a close has no corner there");
+    # An angle of 90 degrees has a ratio of 1.4142.
+    d_cov("<path d='M10 30v-20h20' stroke='red' stroke-width='4' fill='none' stroke-miterlimit='1.415'/>", 40, 40);
+    assert_eq(at(8, 8), 255, "a miter below its limit");
+    d_cov("<path d='M10 30v-20h20' stroke='red' stroke-width='4' fill='none' stroke-miterlimit='1.414'/>", 40, 40);
+    assert_eq(at(8, 8), 0, "and above it");
+    d_cov("<path d='M10 30v-20h20' stroke='red' stroke-width='4' fill='none' stroke-miterlimit='0.5'/>", 40, 40);
+    assert_eq(at(8, 8), 255, "a limit below 1 is none, and leaves the one that was");
+    d_cov("<path d='M5 20h30' stroke='red' stroke-width='4' stroke-dasharray='6 4'/>", 40, 40);
+    assert_eq((at(10, 20) == 255) && (at(11, 20) == 0) && (at(14, 20) == 0) && (at(15, 20) == 255), 1, "dashes of "
+      + "6 and 4");
+    assert_eq(d_ink(40), 7200, "three of them");
+    d_cov("<path d='M5 20h30' stroke='red' stroke-width='4' stroke-dasharray='6'/>", 40, 40);
+    assert_eq((at(10, 20) == 255) && (at(11, 20) == 0) && (at(16, 20) == 0) && (at(17, 20) == 255), 1, "one "
+      + "number is both");
+    d_cov("<path d='M5 20h30' stroke='red' stroke-width='4' stroke-dasharray='6 4' stroke-dashoffset='3'/>", 40, 40);
+    assert_eq((at(7, 20) == 255) && (at(8, 20) == 0) && (at(12, 20) == 255), 1, "an offset begins within the pattern");
+    d_cov("<path d='M5 20h30' stroke='red' stroke-width='4' stroke-dasharray='6 4' stroke-dashoffset='-2'/>", 40, 40);
+    assert_eq((at(6, 20) == 0) && (at(7, 20) == 255) && (at(12, 20) == 255) && (at(13, 20) == 0), 1, "and a "
+      + "negative one before it");
+    d_cov("<path d='M10 10H30V30H10z' stroke='red' stroke-width='4' fill='none' stroke-dasharray='10 5' "
+      + "stroke-dashoffset='5'/>", 40, 40);
+    assert_eq(at(8, 8), 255, "the last dash of a closed line goes over into the first");
+    d_cov("<path d='M10 10H30V30H10z' stroke='red' stroke-width='4' fill='none' stroke-dasharray='10 6'/>", 40, 40);
+    assert_eq(at(8, 8), 0, "and does not when it ends before");
+    d_cov("<path d='M5 20h30' stroke='red' stroke-width='4' stroke-dasharray='.01 .03'/>", 40, 40);
+    t_near(at(20, 20), 64, 2, "dashes too fine to be seen are a tone");
+    d_cov("<path d='M5 20h30' stroke='red' stroke-width='4' stroke-dasharray='.01 .03' "
+      + "stroke-linecap='round'/>", 40, 40);
+    assert_eq(at(20, 20), 255, "and nothing but a line when they have ends");
+    # Ten times 0.6 is a hair less than 6, added up one by one. The dash that begins at this corner has its end
+    # there, and does not go around.
+    d_cov("<path d='M4 10h6v20' stroke='red' stroke-width='4' fill='none' stroke-dasharray='.6'/>", 40, 40);
+    assert_eq(at(11, 8), 0, "a dash that begins at a corner does not go around it");
+    # Along a circle of radius 15 the dashes are where their length on it says, all around.
+    d_cov("<circle cx='20' cy='20' r='15' stroke='red' stroke-width='4' fill='none' stroke-dasharray='5 "
+      + "3'/>", 400, 400);
+    var wrong = 0;
+    for (var i = 0; i < 11; i += 1) {
+        for (var k = 0; k < 2; k += 1) {
+            var along: f64 = f64_from(i * 8 + k * 4) + 2.5;
+            var s, c = _rkc_turn(along / 15.0 * 57.29577951308232);
+            var v = at(f64_to(200.0 + c * 150.0), f64_to(200.0 + s * 150.0));
+            if (v != 255 * (1 - k)) { wrong = wrong + 1; }
+        }
+    }
+    assert_eq(wrong, 0, "eleven dashes around a circle, and the gaps between them");
+    d_cov("<path d='M10 20h.001' stroke='red' stroke-width='6' stroke-linecap='round'/>", 40, 40);
+    t_near(d_ink(40), 2827, 30, "a line of nearly no length is a dot");
+    d_cov("<path d='M10 20h0' stroke='red' stroke-width='6' stroke-linecap='round'/>", 40, 40);
+    t_near(d_ink(40), 2827, 30, "one of none as well");
+    d_cov("<path d='M10 20' stroke='red' stroke-width='6' stroke-linecap='round'/>", 40, 40);
+    assert_eq(d_ink(40), 0, "a place alone is nothing");
+    d_cov("<path d='M10 20h0' stroke='red' stroke-width='6'/>", 40, 40);
+    assert_eq(d_ink(40), 0, "nor is a dot whose ends are cut off");
+    # The pen is stretched with the rest.
+    d_cov("<path d='M5 20h15' transform='scale(2 .5)' stroke='red' stroke-width='8'/>", 40, 40);
+    d_box(10, 8, 40, 12, 40, "a stroke under a transform that is not even");
+    d_cov("<path d='M1 2h2' transform='scale(10)' stroke='red' stroke-width='4' "
+      + "vector-effect='non-scaling-stroke'/>", 40, 40);
+    d_box(10, 18, 30, 22, 40, "one that does not grow");
+    d_cov("<path d='M1 2h2' transform='scale(10)' stroke='red' stroke-width='4' "
+      + "vector-effect='non-scaling-stroke'/>", 80, 80);
+    d_box(20, 38, 60, 42, 80, "and not with the picture either");
+    # A pen that is wider than the curve is round covers the middle, and nothing of it cancels.
+    d_cov("<circle cx='20' cy='20' r='3' stroke='red' stroke-width='14' fill='none'/>", 40, 40);
+    t_near(d_ink(40), 31416, 150, "a circle that is all stroke");
+    assert_eq(at(20, 20), 255, "up to its middle");
+    d_cov("<path d='M12 20C12 10 28 10 28 20' stroke='red' stroke-width='30' fill='none'/>", 40, 40);
+    assert_eq((at(20, 14) == 255) && (at(20, 18) == 255) && (at(16, 17) == 255) && (at(24, 17) == 255), 1, "a "
+      + "tight bow");
+    # Corners that turn to either side lie over another line of the same path, and cover it once as well.
+    d_cov("<path d='M10 10H30V30M40 0L20 20' stroke='red' stroke-width='6' fill='none'/>", 40, 40);
+    assert_eq((at(31, 8) == 255) && (at(30, 7) == 255), 1, "a corner to the right over a line");
+    d_cov("<path d='M30 30V10H10M40 0L20 20' stroke='red' stroke-width='6' fill='none'/>", 40, 40);
+    assert_eq((at(31, 8) == 255) && (at(30, 7) == 255), 1, "and one to the left");
+    # Strokes that go out below, at a height that is no multiple of anything
+    d_cov("<path d='M20 -9V99' stroke='red' stroke-width='6'/>", 41, 41);
+    assert_eq(at(20, 40), 255, "down to the last row, and no further");
+    # The stroke of a path that goes over itself covers a pixel once.
+    d_cov("<path d='M5 20.5h20h-20' stroke='red' stroke-width='4'/>", 40, 40);
+    t_near(at(10, 18), 128, 2, "there and back again is no more than there");
+}
+
+# ---- where a picture goes: every preserveAspectRatio, by the table in SVG 2 ----
+
+fn t_aspect() {
+    rkc_free(t_svg(""));
+    var x = "xMinxMidxMax";
+    var y = "YMinYMidYMax";
+    for (var i = 0; i < 9; i += 1) {
+        for (var slice = 0; slice < 2; slice += 1) {
+            for (var tall = 0; tall < 2; tall += 1) {
+                # A box of 20 x 20 in 40 x 60 or 60 x 40
+                store8(t_text, 0);
+                t_add("<svg xmlns='http://www.w3.org/2000/svg' viewBox='10 10 20 20' preserveAspectRatio='");
+                var n = strlen(t_text);
+                memcpy(t_text + n, x + i % 3 * 4, 4);
+                memcpy(t_text + n + 4, y + i / 3 * 4, 4);
+                store8(t_text + n + 8, 0);
+                if (slice == 1) { t_add(" slice"); }
+                t_add("'><path d='M10 10h20v20h-20z'/></svg>");
+                var w = 60 - tall * 20;
+                var h = 40 + tall * 20;
+                var d = t_read(t_text);
+                d_w = w;
+                memset(cov, 0, w * h);
+                var e = rkc_coverage(d, cov, w, w, h);
+                rkc_free(d);
+                # meet leaves 20 pixels at the longer side, which go before, around or behind; slice fills everything.
+                var x0 = 0;
+                var y0 = 0;
+                var x1 = w;
+                var y1 = h;
+                if (slice == 0) {
+                    if (tall == 1) { y0 = i / 3 * 10; y1 = y0 + 40; } else { x0 = i % 3 * 10; x1 = x0 + 40; }
+                }
+                d_box(x0, y0, x1, y1, h, t_text + n);
+            }
+        }
+    }
+    # Where a slice is cut: 40 x 40 of 60 x 60 pixels are seen, from the left, the middle or the right.
+    for (var i = 0; i < 3; i += 1) {
+        store8(t_text, 0);
+        t_add("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' preserveAspectRatio='xMinYMin "
+          + "slice'><path d='");
+        t_add("M0 0h4v20h-4zM8 0h4v20h-4zM16 0h4v20h-4z'/></svg>");
+        memcpy(strstr_at(t_text, "xMin"), x + i * 4, 4);
+        var d = t_read(t_text);
+        d_w = 40;
+        var e = rkc_coverage(d, cov, 40, 40, 60);
+        rkc_free(d);
+        var first = at(0, 30) == 255;
+        var last = at(39, 30) == 255;
+        # The first bar is at 0..12 of 60, the second at 24..36, the third at 48..60; seen are 0..40, 10..50, 20..60.
+        var want = 2;
+        if (i == 1) { want = 3; }
+        if (i == 2) { want = 1; }
+        assert_eq(first * 2 + last, want, "which part of a slice is seen");
+    }
+}
+fn strstr_at(s, w): i64 {
+    var i = 0;
+    while (memeq(s + i, w, strlen(w)) == 0) { i = i + 1; }
+    return s + i;
+}
+
+# ---- surfaces ----
+
+fn t_surfaces() {
+    var d = t_svg("<rect x='10' y='10' width='20' height='20' fill='#800000' fill-opacity='.5'/><rect width='5' "
+      + "height='5'/>");
+    var s = sd_surface_new(60, 50);
+    sd_clear(s, 0x0000FF);
+    assert_eq(rkc_draw(d, s, 3, 4, 40, 40, 0), RKC_OK, "onto an opaque surface");
+    var v = sd_surface_rgba_at(s, 20, 20);
+    t_near((v >> 16) & 255, 64, 1, "half of its red");
+    t_near(v & 255, 127, 1, "half of the blue below");
+    assert_eq(v >> 24, 255, "and it stays opaque");
+    assert_eq(sd_surface_rgba_at(s, 3, 4), 0xFF000000, "the corner is where it was asked for");
+    assert_eq(sd_surface_rgba_at(s, 2, 4), 0xFF0000FF, "and not beside it");
+    assert_eq(sd_surface_rgba_at(s, 8, 4), 0xFF0000FF, "nor where nothing is");
+
+    sd_clear_premul(s, 0, 0);
+    assert_eq(rkc_draw_premul(d, s, 3, 4, 40, 40, 0), RKC_OK, "onto one with an alpha");
+    v = sd_surface_rgba_at(s, 20, 20);
+    t_near(v >> 24, 128, 1, "half of it is there");
+    t_near((v >> 16) & 255, 64, 1, "with its colour multiplied by that");
+    assert_eq(sd_surface_rgba_at(s, 3, 4), 0xFF000000, "what is opaque is so");
+    assert_eq(sd_surface_rgba_at(s, 8, 4), 0, "and nothing is nothing");
+    sd_clear_premul(s, 0x0000FF, 255);
+    rkc_draw_premul(d, s, 3, 4, 40, 40, 0);
+    var u = sd_surface_rgba_at(s, 20, 20);
+    t_near((u >> 16) & 255, 64, 1, "over an opaque one both calls are the same: red");
+    t_near(u & 255, 127, 1, "blue");
+
+    # Partly and wholly outside
+    sd_clear(s, 0xFFFFFF);
+    rkc_draw(d, s, 0 - 15, 0 - 15, 40, 40, 0);
+    assert_eq((sd_surface_rgba_at(s, 0, 0) & 255) < 255, 1, "over the corner");
+    sd_clear(s, 0xFFFFFF);
+    assert_eq(rkc_draw(d, s, 0 - 500, 0, 40, 40, 0), RKC_OK, "beside it is no error");
+    assert_eq(rkc_draw(d, s, 60, 50, 40, 40, 0), RKC_OK, "behind it as well");
+    rkc_draw(d, s, 40, 30, 40, 40, 0);
+    assert_eq(sd_surface_rgba_at(s, 40, 30), 0xFF000000, "over the other corner");
+    sd_clear(s, 0xFFFFFF);
+    rkc_draw(d, s, 0 - 1000000, 0 - 1000000, 16000, 16000, 0);
+    assert_eq(sd_surface_rgba_at(s, 0, 0), 0xFFFFFFFF, "far away nothing is drawn");
+    rkc_free(d);
+
+    # A window into a wider surface: its rows are further apart than it is wide.
+    var wide = sd_surface_new(60, 50);
+    sd_clear(wide, 0x00FF00);
+    var win: i64[4];
+    win[0] = 20;
+    win[1] = 20;
+    win[2] = sd_surface_pixels(wide) + 5 * sd_surface_stride(wide) + 5 * 4;
+    win[3] = sd_surface_stride(wide);
+    d = t_svg("<rect width='40' height='40'/><g opacity='.5'><rect width='40' height='40' fill='red'/><rect "
+      + "width='9' height='9'/></g>");
+    rkc_draw(d, &win, 0 - 5, 0 - 5, 40, 40, 0);
+    var wrong = 0;
+    for (var y = 0; y < 50; y += 1) {
+        for (var x = 0; x < 60; x += 1) {
+            var green = sd_surface_rgba_at(wide, x, y) == 0xFF00FF00;
+            if (green == ((x >= 5) && (x < 25) && (y >= 5) && (y < 25))) { wrong = wrong + 1; }
+        }
+    }
+    assert_eq(wrong, 0, "a window into a wider surface, and nothing outside of it");
+    rkc_free(d);
+}
+
+fn t_ink() {
+    var d = t_svg("<g color='red'><rect width='10' height='10' fill='currentColor'/></g><rect x='10' width='10' "
+      + "height='10' fill='currentColor'/><rect x='20' width='10' height='10' fill='#00f'/><rect x='30' "
+      + "width='10' height='10'/>");
+    var s = sd_surface_new(40, 40);
+    sd_clear(s, 0xFFFFFF);
+    rkc_draw(d, s, 0, 0, 40, 40, sd_rgb(1, 2, 3));
+    assert_eq(sd_surface_rgba_at(s, 5, 5), 0xFFFF0000, "a color in the file is currentColor there");
+    assert_eq(sd_surface_rgba_at(s, 15, 5), 0xFF010203, "else it is the ink");
+    assert_eq(sd_surface_rgba_at(s, 25, 5), 0xFF0000FF, "a colour of its own stays");
+    assert_eq(sd_surface_rgba_at(s, 35, 5), 0xFF000000, "and no fill at all is black, whatever the ink");
+    sd_clear(s, 0xFFFFFF);
+    rkc_draw(d, s, 0, 0, 40, 40, sd_rgba(0, 0, 0, 128));
+    t_near(sd_surface_rgba_at(s, 15, 5) & 255, 127, 1, "an ink can be seen through");
+    assert_eq(rkc_coverage(d, cov, 40, 40, 40), RKC_OK, "as coverage");
+    d_w = 40;
+    assert_eq((at(5, 5) == 255) && (at(15, 5) == 255) && (at(5, 20) == 0), 1, "colours do not matter");
+    rkc_free(d);
+}
+
+fn t_groups() {
+    var d = t_svg("<g opacity='.5'><rect width='30' height='40'/><rect x='10' width='30' height='40'/></g>");
+    rkc_coverage(d, cov, 40, 40, 40);
+    t_near(load8(cov + 805), 128, 1, "where there is one");
+    t_near(load8(cov + 820), 128, 1, "where two lie over each other it is no darker");
+    rkc_free(d);
+    d = t_svg("<g fill-opacity='.5'><rect width='30' height='40'/><rect x='10' width='30' height='40'/></g>");
+    rkc_coverage(d, cov, 40, 40, 40);
+    t_near(load8(cov + 820), 191, 1, "and where each is seen through by itself, it is");
+    rkc_free(d);
+    d = t_svg("<rect x='10' y='10' width='20' height='20' stroke='#000' stroke-width='10' opacity='.5'/>");
+    rkc_coverage(d, cov, 40, 40, 40);
+    t_near(load8(cov + 20 * 40 + 12), 128, 1, "a shape's opacity is of its fill and stroke together");
+    rkc_free(d);
+    d = t_svg("<g opacity='.5'><g opacity='.5'><rect width='40' height='40'/><rect width='40' height='40'/></g></g>");
+    rkc_coverage(d, cov, 40, 40, 40);
+    t_near(load8(cov + 820), 64, 1, "one in the other");
+    rkc_free(d);
+}
+
+# ---- what is asked for wrongly ----
+
+fn t_asked() {
+    var d = t_svg("<rect width='40' height='40'/>");
+    var s = sd_surface_new(10, 10);
+    assert_eq(rkc_draw(0, s, 0, 0, 9, 9, 0), RKC_ERR_ARGS, "no document");
+    assert_eq(rkc_draw(d, 0, 0, 0, 9, 9, 0), RKC_ERR_ARGS, "no surface");
+    assert_eq(rkc_draw(d, s, 0, 0, 0, 9, 0), RKC_ERR_ARGS, "no width");
+    assert_eq(rkc_draw(d, s, 0, 0, 9, 0 - 1, 0), RKC_ERR_ARGS, "a negative height");
+    assert_eq(rkc_draw(d, s, 0, 0, RKC_MAX_SIDE, RKC_MAX_SIDE, 0), RKC_OK, "as large as may be");
+    assert_eq(rkc_draw(d, s, 0, 0, RKC_MAX_SIDE + 1, 9, 0), RKC_ERR_SIZE, "wider");
+    assert_eq(rkc_draw(d, s, 0, 0, 9, RKC_MAX_SIDE + 1, 0), RKC_ERR_SIZE, "higher");
+    assert_eq(rkc_draw(d, s, 1 << 62, 0, 9, 9, 0), RKC_ERR_SIZE, "a place beyond all counting");
+    assert_eq(rkc_draw(d, s, 0 - (1 << 62), 0, 9, 9, 0), RKC_ERR_SIZE, "to the left");
+    assert_eq(rkc_draw(d, s, 0, 1 << 62, 9, 9, 0), RKC_ERR_SIZE, "below");
+    assert_eq(rkc_draw(d, s, 0, 0 - (1 << 62), 9, 9, 0), RKC_ERR_SIZE, "above");
+    assert_eq(rkc_draw(d, s, 1000000000, 0 - 1000000000, 9, 9, 0), RKC_OK, "and one that is only far away");
+    assert_eq(rkc_coverage(d, cov, 8, 9, 9), RKC_ERR_ARGS, "rows that lie over each other");
+    assert_eq(rkc_coverage(d, 0, 9, 9, 9), RKC_ERR_ARGS, "coverage to nowhere");
+    memset(cov, 9, 200);
+    assert_eq(rkc_coverage(d, cov, 20, 10, 10), RKC_OK, "rows that are further apart");
+    assert_eq((load8(cov + 9) == 255) && (load8(cov + 10) == 9) && (load8(cov + 20) == 255), 1, "leave what is "
+      + "between them");
+    rkc_free(d);
+    d = t_read("<svg viewBox='0 0 0 9'><rect width='40' height='40'/></svg>");
+    memset(cov, 9, 100);
+    assert_eq(rkc_coverage(d, cov, 10, 10, 10), RKC_OK, "a viewBox without an area is no error");
+    assert_eq(load8(cov + 55), 0, "and nothing is drawn");
+    rkc_free(d);
+}
+
+# ---- edges that are not smooth ----
+
+# Every pixel is there or is not.
+fn d_whole(h): i64 {
+    for (var i = 0; i < d_w * h; i += 1) { if ((load8(cov + i) != 0) && (load8(cov + i) != 255)) { return 0; } }
+    return 1;
+}
+
+fn t_crisp() {
+    # Cells of 1.5, 2.5 and 3.3 pixels, four shapes of one colour over the whole field: no ground is seen between them.
+    for (var i = 0; i < 3; i += 1) {
+        var side = 60;
+        if (i == 1) { side = 100; }
+        if (i == 2) { side = 132; }
+        store8(t_text, 0);
+        t_add("<svg viewBox='0 0 40 40' shape-rendering='crispEdges'>");
+        for (var k = 0; k < 4; k += 1) {
+            t_add("<path d='");
+            for (var y = 0; y < 40; y += 1) {
+                for (var x = (k + y * 2) % 4; x < 40; x += 4) {
+                    t_add("M");
+                    d_num(x);
+                    t_add(" ");
+                    d_num(y);
+                    t_add("h1v1h-1z");
+                }
+            }
+            t_add("'/>");
+        }
+        t_add("</svg>");
+        var d = t_read(t_text);
+        rkc_coverage(d, cov, side, side, side);
+        rkc_free(d);
+        d_w = side;
+        d_box(0, 0, side, side, side, "cells that touch have nothing between them");
+    }
+    # A pixel whose middle lies on an edge goes to the shape on the left of it, or above it, and to no other.
+    d_cov("<g shape-rendering='crispEdges'><path d='M5.5 5H10V10H5.5z'/><path d='M20.5 20.5H30V30H20.5z'/></g>", 40,
+      40);
+    assert_eq((at(5, 7) == 0) && (at(6, 7) == 255) && (at(9, 7) == 255) && (at(10, 7) == 0), 1,
+      "a left edge on a middle");
+    assert_eq((at(25, 20) == 0) && (at(25, 21) == 255) && (at(25, 29) == 255) && (at(25, 30) == 0), 1, "an upper one");
+    d_cov("<g shape-rendering='crispEdges'><path d='M5 5H5.5V10H5z'/><path d='M20 20H30V20.5H20z'/></g>", 40, 40);
+    assert_eq((at(5, 7) == 255) && (at(25, 20) == 255), 1, "and what ends there");
+    d_cov("<path d='M4 4H20V20H4zM4 9H20M9 4V20' fill='none' stroke='red' shape-rendering='crispEdges'/>", 40, 40);
+    # 17 x 17 - 15 x 15 pixels of the frame, and of two lines of 16 across it what is not on it or on both
+    assert_eq(d_ink(40), 6400 + 2900, "lines of one pixel on the sides of pixels: each of them is there, and once");
+    assert_eq(d_whole(40), 1, "and nothing is pale");
+    d_cov("<rect x='2' y='11.3' width='20' height='.4' shape-rendering='crispEdges'/>", 40, 40);
+    d_box(2, 11, 22, 12, 40, "a bar thinner than a pixel, with a middle in it");
+    # Thinner lines are a pixel wide and paler, wherever they are.
+    for (var i = 0; i < 8; i += 1) {
+        store8(t_text, 0);
+        t_add("<svg viewBox='0 0 40 40'><path fill='none' stroke='red' stroke-width='.4' "
+          + "shape-rendering='crispEdges' d='M2 ");
+        d_num(9);
+        t_add(".");
+        d_num(i * 125);
+        t_add("H22'/></svg>");
+        var d = t_read(t_text);
+        rkc_coverage(d, cov, 40, 40, 40);
+        rkc_free(d);
+        d_w = 40;
+        assert_eq((d_ink(40) == 800) && (at(10, 9) + at(10, 10) == 102), 1, "a thin line in one row");
+    }
+    d_cov("<path d='M2 2L30 9 14 33z' stroke='red' stroke-width='3' shape-rendering='optimizeSpeed'/>", 300, 300);
+    assert_eq(d_whole(300), 1, "nor is a slanted edge, in a large picture");
+    d_cov("<path d='M0 0h40v40z' shape-rendering='crispEdges'/>", 300, 300);
+    t_near(d_ink(300), 4500000, 15000, "and its area is right");
+    d_cov("<path d='M5 20h30' stroke='red' stroke-width='4' stroke-dasharray='6 4' shape-rendering='crispEdges'/>",
+      40, 40);
+    assert_eq((at(10, 20) == 255) && (at(11, 20) == 0) && (at(15, 20) == 255), 1, "dashes");
+    d_cov("<path d='M1 2h8' transform='scale(4 2)' stroke='red' stroke-width='.2' stroke-dasharray='2' "
+      + "shape-rendering='crispEdges'/>", 40, 40);
+    # Chromium takes the mean of both directions for how pale it is: .8 along, .4 across.
+    assert_eq(d_whole(40) + (at(4, 3) + at(4, 4)), 153, "a thin one under a transform that is not even");
+    d_cov("<path d='M1 2h8' transform='scale(4)' stroke='red' stroke-width='.1' stroke-dasharray='2' "
+      + "shape-rendering='crispEdges'/>", 40, 40);
+    assert_eq((at(4, 8) == 102) && (at(11, 8) == 102) && (at(12, 8) == 0) && (at(19, 8) == 0) && (at(20, 8) == 102), 1,
+      "and its dashes are as long as they would be");
+    d_cov("<path d='M10 30L12 10 14 30' stroke='red' stroke-width='.1' stroke-miterlimit='20' fill='none' "
+      + "shape-rendering='crispEdges'/>", 40, 40);
+    assert_eq((at(12, 12) == 26) && (at(12, 8) + at(11, 8) + at(12, 6) + at(12, 5) == 0), 1,
+      "nor are its corners longer");
+}
+
+fn d_num(v): i64 {
+    var t: u8[24];
+    t[23] = 0;
+    var i = 23;
+    do { i = i - 1; t[i] = 48 + v % 10; v = v / 10; } while (v > 0);
+    return t_add(&t + i);
+}
+
+# ---- outlines that lie over themselves ----
+
+# The same drawing with each thing once and with more of it where it is already: at most `by` apart in every pixel
+fn d_same(once, more, side, by): i64 {
+    d_cov(once, side, side);
+    memcpy(cov + 500000, cov, side * side);
+    d_cov(more, side, side);
+    var worst = 0;
+    for (var i = 0; i < side * side; i += 1) {
+        var d = load8(cov + i) - load8(cov + 500000 + i);
+        if (d < 0) { d = 0 - d; }
+        if (d > worst) { worst = d; }
+    }
+    if (worst > by) { return assert_eq(worst, by, more); }
+    return assert_eq(1, 1, more);
+}
+
+fn t_over() {
+    d_cov("<path fill-rule='evenodd' d='M5 7.25H35V7.75H5zM5 7.25H35V7.75H5z'/>", 40, 40);
+    assert_eq(d_ink(40), 0, "a thin bar twice, with evenodd: nothing");
+    d_cov("<path d='M5 7.25H35V7.75H5zM5 7.25H35V7.75H5z'/>", 40, 40);
+    t_near(at(20, 7), 128, 2, "without: half a pixel, and not a whole one");
+    d_cov("<path d='M5 7.2H35V7.6H5zM5 7.4H35V7.8H5z'/>", 40, 40);
+    t_near(at(20, 7), 153, 10, "two in one row: 0.6 of it, and not 0.8");
+    d_cov("<path fill-rule='evenodd' d='M5 5.4H35V9H5zM5 5.6H35V9H5z'/>", 40, 40);
+    t_near(at(20, 5), 51, 16, "one part in the other, the same way around: a fifth is left");
+    d_same("<path d='M3 3L37 22 9 31z'/>", "<path d='M3 3L37 22 9 31zL37 22 9 31z'/>", 40, 12);
+    d_same("<path d='M3 3L37 22 9 31z'/>", "<path d='M3 3L37 22 9 31zL37 22 9 31z'/>", 200, 20);
+    d_same("<path d='M3 3L37 22 9 31z'/>", "<path d='M3 3L37 22 9 31zL37 22 9 31z'/>", 700, 36);
+    d_same("<path d='M3 3L37 22' stroke='red' stroke-width='3'/>",
+      "<path d='M3 3L37 22z' stroke='red' stroke-width='3'/>",
+      40, 12);
+    d_same("<path d='M3 3L37 22' stroke='red' stroke-width='3'/>",
+      "<path d='M3 3L37 22z' stroke='red' stroke-width='3'/>",
+      300, 20);
+    d_same("<path d='M3 3L37 22' stroke='red' stroke-width='.04'/>", "<path d='M3 3L37 22M3 3L37 22' stroke='red' "
+      + "stroke-width='.04'/>", 300, 20);
+    d_same("<path d='M3 3L37 22' stroke='red' stroke-width='3'/>", "<path d='M3 3L37 22 3 3 37 22 3 3 37 22 3 3 37 22' "
+      + "stroke='red' stroke-width='3'/>", 300, 20);
+    # The upper side of a thin frame, an eighth of a pixel high, wherever it lies in its row: both engines look at it,
+    # and the one that is exact has the word.
+    var worst = 0;
+    var places = "094 1565219 2815344 4065469 5315594 65657190 ";
+    for (var i = 0; i < 11; i += 1) {
+        store8(t_text, 0);
+        t_add("<svg viewBox='0 0 40 40'><rect x='5' y='10.");
+        var n = strlen(t_text);
+        memcpy(t_text + n, places + i * 4, 4);
+        store8(t_text + n + 4, 0);
+        t_add("' width='30' height='20' fill='none' stroke='red' stroke-width='.126'/></svg>");
+        var thin = t_read(t_text);
+        d_w = 40;
+        rkc_coverage(thin, cov, 40, 40, 40);
+        rkc_free(thin);
+        var off = at(20, 10) + at(20, 9) + at(20, 11) - 32;
+        if (off < 0) { off = 0 - off; }
+        if (off > worst) { worst = off; }
+    }
+    assert_eq(worst < 3, 1, "a thin line is as dark in every place");
+    # A circle that is thinner than its pen is wide: its pieces lie over each other, in less than a pixel.
+    d_cov("<circle cx='20.5' cy='20.5' r='.1' stroke='red' stroke-width='.8' fill='none'/>", 40, 40);
+    t_near(d_ink(40), 79, 4, "a speck of half a pixel's radius");
+    # Two parts that meet within a pixel, the one against the other, with three hundred others in the same outline: more
+    # lines than are asked at once.
+    store8(t_text, 0);
+    t_add("<svg viewBox='0 0 16 16'><path d='M2 2H8.03V14H2zM8.03 2V14H14V2z");
+    for (var i = 0; i < 300; i += 1) {
+        t_add("M");
+        d_num(1 + i % 14);
+        t_add(" .");
+        d_num(1 + i % 9);
+        t_add("l.05 0 0 .05z");
+    }
+    t_add("'/></svg>");
+    var d = t_read(t_text);
+    rkc_coverage(d, cov, 400, 400, 400);
+    rkc_free(d);
+    d_w = 400;
+    var least = 255;
+    for (var y = 60; y < 340; y += 1) { for (var x = 190; x < 210; x += 1) { if (at(x, y) < least) { least = at(x,
+                  y); } } }
+    assert_eq(least > 250, 1, "no seam where two parts meet");
+    # As long as it costs no more than a quarter of what the draw may do.
+    d = t_svg("<path d='M5 7.25H35V7.75H5zM5 7.25H35V7.75H5z'/>");
+    store64(d + RKC_D_PATIENCE, 900);
+    assert_eq(rkc_coverage(d, cov, 40, 40, 40), RKC_OK, "with little patience it is not looked at twice");
+    d_w = 40;
+    assert_eq(at(20, 7) > 250, 1, "and is too dark");
+    rkc_free(d);
+}
+
+# An outline of five corners at random: when it is said to cross nothing of itself, the one engine makes the same of it
+# as the other does sixteen times as high, which cannot be wrong about that.
+var d_seed = 7;
+fn d_dice(n): i64 {
+    d_seed = d_seed * 6364136223846793005 + 1442695040888963407;
+    return (d_seed >> 33) % n;
+}
+fn t_random() {
+    var simple = 0;
+    var wrong = 0;
+    var high = alloc(40 * 40);
+    var big = alloc(40 * 640);
+    for (var i = 0; i < 3000; i += 1) {
+        store8(t_text, 0);
+        t_add("<svg viewBox='0 0 400 400'><path fill-rule='");
+        if (d_dice(2) == 0) { t_add("evenodd' d='M"); } else { t_add("nonzero' d='M"); }
+        var parts = 1 + d_dice(2);
+        while (parts > 0) {
+            for (var k = 0; k < 4 + d_dice(2); k += 1) {
+                if (k > 0) { t_add(" "); }
+                if ((k == 1) && (d_dice(3) == 0)) { t_add("Q"); }
+                d_num(d_dice(400));
+                t_add(" ");
+                d_num(d_dice(400));
+            }
+            parts = parts - 1;
+            if (parts > 0) { t_add("zM"); }
+        }
+        t_add("z'/></svg>");
+        var d = t_read(t_text);
+        if (d == 0) { wrong = wrong + 1; continue; }
+        var o = load64(d + RKC_D_OPS + RKC_L_AT);
+        if ((load64(d + RKC_D_OPS + RKC_L_USED) > 0) && (load64(o + RKC_O_SIMPLE) == 1)) {
+            simple = simple + 1;
+            rkc_coverage(d, cov, 40, 40, 40);
+            store64(o + RKC_O_SIMPLE, 0);
+            # 40 x 640, by the way that looks twice, and made lower
+            store64(d + RKC_D_ASPECT, RKC_ASPECT_NONE);
+            rkc_coverage(d, big, 40, 40, 640);
+            for (var k = 0; k < 1600; k += 1) {
+                var sum = 0;
+                for (var j = 0; j < 16; j += 1) { sum = sum + load8(big + (k / 40 * 16 + j) * 40 + k % 40); }
+                store8(high + k, (sum + 8) / 16);
+            }
+            for (var k = 0; k < 1600; k += 1) {
+                var e = load8(cov + k) - load8(high + k);
+                # Three edges along a row in one pixel, and what both round
+                if ((e > 8) || (e < 0 - 8)) { wrong = wrong + 1; break; }
+            }
+        }
+        rkc_free(d);
+    }
+    assert_eq(simple > 300, 1, "some of 3,000 outlines at random cross nothing of themselves");
+    assert_eq(wrong, 0, "and every one that is said to do so is drawn as it is");
+}
+
+# ---- dashes, by going along them one by one ----
+
+# A line of 400 pixels from x = 0 on with a pattern of `n` whole numbers in `p` and an offset, and what of it is there
+fn d_dashes(p: *i64, n, from, more): i64 {
+    store8(t_text, 0);
+    t_add("<svg viewBox='0 0 400 9'><path stroke='red' stroke-width='9' d='M0 4.5H400' stroke-dashoffset='");
+    if (from < 0) { t_add("-"); d_num(0 - from); } else { d_num(from); }
+    t_add("' stroke-dasharray='");
+    for (var i = 0; i < n; i += 1) { d_num(p[i]); t_add(" "); }
+    t_add("' ");
+    t_add(more);
+    t_add("/></svg>");
+    var d = t_read(t_text);
+    d_w = 400;
+    rkc_coverage(d, cov, 400, 400, 9);
+    rkc_free(d);
+    var all = 0;
+    for (var i = 0; i < n; i += 1) { all = all + p[i]; }
+    all = all * 2;
+    var wrong = 0;
+    for (var x = 0; x < 400; x += 1) {
+        var at_x = (x + from) % all;
+        if (at_x < 0) { at_x = at_x + all; }
+        var i = 0;
+        while (at_x >= p[i % n]) { at_x = at_x - p[i % n]; i = i + 1; }
+        if (at(x, 4) != 255 * (1 - (i & 1))) { wrong = wrong + 1; }
+    }
+    return assert_eq(wrong, 0, t_text + 30);
+}
+
+fn t_dashes() {
+    var p: i64[6];
+    for (var k = 0; k < 60; k += 1) {
+        var n = 1 + k % 6;
+        for (var i = 0; i < n; i += 1) { p[i] = d_dice(9); }
+        p[d_dice(n)] = 1 + d_dice(30);
+        d_dashes(&p, n, d_dice(200) - 100, "");
+    }
+    p[0] = 3;
+    p[1] = 2;
+    d_dashes(&p, 2, 5, "");
+    d_dashes(&p, 2, 3, "");
+    # 400 units that count as 100: each of the pattern's is four
+    d_cov("<path d='M0 20H40' stroke='red' stroke-width='9' pathLength='10' stroke-dasharray='1' "
+      + "stroke-dashoffset='1'/>",
+      40, 40);
+    var wrong = 0;
+    for (var x = 0; x < 40; x += 1) { if (at(x, 20) != x / 4 % 2 * 255) { wrong = wrong + 1; } }
+    assert_eq(wrong, 0, "pathLength: the pattern and its offset are measured by it");
+    d_cov("<path d='M0 20H40' stroke='red' stroke-width='9' stroke-dasharray='10% 5% 1' stroke-dashoffset='5%'/>",
+      40, 40);
+    # 4 2 1 | 4 2 1, from 2 on
+    assert_eq((at(1, 20) == 255) && (at(2, 20) == 0) && (at(3, 20) == 0) && (at(4, 20) == 255) && (at(5, 20) == 0)
+      && (at(8, 20) == 0) && (at(9, 20) == 255), 1, "percentages and lengths in one pattern");
+    # A percentage that comes from the parent by the word for it
+    d_same("<path d='M0 20H40' stroke='red' stroke-width='10%' stroke-dasharray='9 3' stroke-dashoffset='10%'/>",
+      "<g stroke-width='10%' stroke-dashoffset='10%'><path d='M0 20H40' stroke='red' stroke-width='3' "
+      + "stroke-dashoffset='3' "
+      + "stroke-dasharray='9 3' style='stroke-width:inherit;stroke-dashoffset:inherit'/></g>", 40, 0);
+    d_same("<path d='M0 20H40' stroke='red' stroke-dasharray='9 3'/>", "<g stroke-width='10%' stroke-dashoffset='10%'>"
+      + "<path d='M0 20H40' stroke='red' stroke-dasharray='9 3' "
+      + "style='stroke-width:initial;stroke-dashoffset:initial'/>"
+      + "</g>", 40, 0);
+    # An em in `font-size` is the parent's, whatever stood between.
+    d_same("<rect width='10' height='10'/>", "<g font-size='10'><g font-size='3'/><rect font-size='.5em' width='2em' "
+      + "height='2em'/></g>", 40, 0);
+    # Nothing, measured as five: a dot is a dot.
+    d_same("<path d='M9 9h0' stroke='red' stroke-width='9' stroke-linecap='round'/>", "<path d='M9 9h0' stroke='red' "
+      + "stroke-width='9' stroke-linecap='round' pathLength='5' stroke-dasharray='1'/>", 40, 0);
+    d_same("<path d='M9 9h0' stroke='red'/>", "<path d='M9 9h0' stroke='red' pathLength='5' stroke-dasharray='1'/>",
+      40, 0);
+    # Half of a line, in more dashes than are drawn one by one: 240 lines of 1,875. Above a tenth of a pixel, so that
+    # they are no tone for being fine.
+    store8(t_text, 0);
+    t_add("<svg viewBox='0 0 300 480'><path fill='none' stroke='red' stroke-dasharray='.08' d='");
+    for (var i = 0; i < 240; i += 1) { t_add("M0 "); d_num(i * 2); t_add(".5H300"); }
+    t_add("'/><path stroke='red' d='M0 1.5H300'/></svg>");
+    var d = t_read(t_text);
+    rkc_patience(d, 60000);
+    assert_eq(rkc_coverage(d, cov, 300, 300, 480), RKC_OK, "450,000 dashes");
+    rkc_free(d);
+    d_w = 300;
+    t_near(at(150, 200), 128, 2, "are as dark as half of the line");
+    t_near(at(0, 200), 128, 2, "from its beginning");
+    t_near(at(299, 478), 128, 2, "to its end");
+    assert_eq((at(150, 199) == 0) && (at(150, 1) == 255), 1, "and the next ones have nothing of that");
+}
+
+# ---- where the limits of the steps are seen ----
+
+fn t_steps() {
+    # A circle of 50,000 pixels: its edge is 0.4 pixels lower 200 pixels beside its highest point.
+    d_cov("<circle cx='0' cy='5020' r='5000'/>", 400, 400);
+    t_near(at(0, 200), 255, 1, "a very large circle: full where it begins");
+    t_near(at(199, 200), 153, 4, "and 0.4 of a pixel lower 200 pixels further on");
+    # The pen is 950 pixels wide: a ring, and a dot
+    d_cov("<circle cx='20' cy='20' r='10' stroke='red' stroke-width='19' fill='none'/>", 1000, 1000);
+    t_near(d_ink(1000), 74613360, 6000, "a ring as wide as a picture");
+    d_cov("<path d='M20 20h0' stroke='red' stroke-width='39' stroke-linecap='round'/>", 1000, 1000);
+    # 256 sides at most, which are 75 pixels less
+    t_near(d_ink(1000), 74661913 - 7500, 2500, "a dot that is as large");
+    # An ellipse whose radii are beyond counting is a line.
+    d_same("<path d='M5 5L30 20' stroke='red' stroke-width='4'/>", "<path d='M5 5A1e38 1e38 0 0 1 30 20' stroke='red' "
+      + "stroke-width='4'/>", 40, 2);
+}
+
+fn t_boxes_in_boxes() {
+    # Each box cuts off: what is left is in all three.
+    d_cov("<svg x='5' y='5' width='20' height='20'><svg x='-3' y='4' width='18' height='90'><svg x='7' y='-9' "
+      + "width='90' "
+      + "height='15'><rect x='-50' y='-50' width='200' height='200'/></svg></svg></svg>", 40, 40);
+    d_box(9, 9, 20, 15, 40, "a box in a box in a box");
+    d_cov("<g transform='rotate(90 20 20)'><svg x='5' y='5' width='15' height='10'><rect x='5' y='5' width='30' "
+      + "height='30'/></svg></g>", 40, 40);
+    d_box(25, 10, 30, 20, 40, "one that is turned by a quarter cuts off as well");
+    # A stroke that does not grow stands out of the box that its group has in units of the file.
+    var fixed = "vector-effect='non-scaling-stroke' stroke='red' stroke-width='30'";
+    store8(t_text, 0);
+    t_add("<g opacity='.5'><g transform='scale(.1)'><path d='M150 200h100' ");
+    t_add(fixed);
+    t_add("/></g><path d='M20 20h.1v.1z'/></g>");
+    var inner = alloc(1000);
+    memcpy(inner, t_text, strlen(t_text) + 1);
+    d_cov(inner, 40, 40);
+    t_near(at(20, 6), 128, 1, "a stroke that does not grow, in a layer of its group: all of its height");
+    store8(t_text, 0);
+    t_add("<path opacity='.5' transform='scale(.1)' d='M200 200h9v9z' ");
+    t_add(fixed);
+    t_add("/>");
+    memcpy(inner, t_text, strlen(t_text) + 1);
+    d_cov(inner, 40, 40);
+    t_near(at(20, 8), 128, 1, "and in one of its own");
+    store8(t_text, 0);
+    t_add("<g opacity='.5'><g><path transform='scale(.1)' d='M150 200h100' ");
+    t_add(fixed);
+    t_add("/></g><path d='M20 20h.1v.1z'/></g>");
+    memcpy(inner, t_text, strlen(t_text) + 1);
+    d_cov(inner, 40, 40);
+    t_near(at(20, 6), 128, 1, "through a group between them");
+}
+
+# ---- at the rim ----
+
+fn t_rim() {
+    # What goes out at the right must not come in again at the left, a row below.
+    d_cov("<path d='M20 20H99' stroke='red' stroke-width='6'/>", 40, 40);
+    d_box(20, 17, 40, 23, 40, "a stroke that goes out at the right");
+    d_cov("<path d='M20 20V99' stroke='red' stroke-width='6'/>", 40, 40);
+    d_box(17, 20, 23, 40, 40, "and one that goes out below");
+    d_cov("<path d='M-99 20H20' stroke='red' stroke-width='6'/>", 40, 40);
+    d_box(0, 17, 20, 23, 40, "at the left");
+    d_cov("<path d='M20 -99V20' stroke='red' stroke-width='6'/>", 40, 40);
+    d_box(17, 0, 23, 20, 40, "and above");
+    assert_eq(d_cov("<path d='M5 5V9M40.5 5V35M5 40.5H30M-.5 5V35M5 -.5H30' stroke='red' stroke-width='.2'/>", 40, 40),
+      RKC_OK, "lines within a pixel of the rim, outside of it");
+    t_near(d_ink(40), 80, 2, "leave nothing in the picture");
+
+    # Of the points of a piece that are on one side of the rim two are kept, and every corner.
+    var r: f64[4];
+    r[0] = -1.0;
+    r[1] = -1.0;
+    r[2] = 41.0;
+    r[3] = 41.0;
+    var p = alloc(400);
+    for (var side = 0; side < 4; side += 1) {
+        var n = 0;
+        for (var i = 0; i < 9; i += 1) {
+            var along: f64 = f64_from(i * 3);
+            var out: f64 = -7.0;
+            if (side > 1) { out = 77.0; }
+            if ((side & 1) == 0) { n = _rkc_piece_put(&r, p, n, out, along); }
+            else { n = _rkc_piece_put(&r, p, n, along, out); }
+        }
+        assert_eq(n, 2, "nine points on one side");
+        assert_eq(load64(p + 24 - (side & 1) * 8), 24 * 65536, "the first and the last");
+    }
+    var n = _rkc_piece_put(&r, p, 0, 5.0, -9.0);
+    n = _rkc_piece_put(&r, p, n, -9.0, -9.0);
+    n = _rkc_piece_put(&r, p, n, -9.0, 5.0);
+    n = _rkc_piece_put(&r, p, n, 5.0, 5.0);
+    n = _rkc_piece_put(&r, p, n, 6.0, 5.0);
+    assert_eq(n, 5, "around a corner, and inside, all of them");
+
+    # What is kept of a piece for the rows that are filled: here from 4 to 12 of a field from 10 to 20 and 0 to 8
+    var e = alloc(RKC_PC_POINTS + 64);
+    store64(e + RKC_PC_N, 4);
+    for (var i = 0; i < 4; i += 1) {
+        store64(e + RKC_PC_POINTS + i * 16, (10 + ((i + 1) / 2 % 2) * 10) * 65536);
+        store64(e + RKC_PC_POINTS + i * 16 + 8, i / 2 * 8 * 65536);
+    }
+    _rkc_piece_look(e, 4 * 65536, 12 * 65536, 40);
+    var area: f64 = load64(e + RKC_PC_AREA);
+    assert_eq(f64_to(area * 100.0 + 0.5), 4000, "how many pixels it covers");
+    assert_eq((load64(e + RKC_PC_X0) == 10) && (load64(e + RKC_PC_X1) == 21), 1, "its columns, and one for the edge");
+    assert_eq((load64(e + RKC_PC_Y0) == 4) && (load64(e + RKC_PC_Y1) == 8), 1, "and its rows");
+
+    # With blocks that are shared and with one for each request the same pixels come out.
+    var list = "<path d='M-9 5L50 20 5 60 20 -20z' stroke='red' stroke-width='9' stroke-linejoin='round' "
+        + "opacity='.5'/>\0"
+        + "<circle cx='20' cy='20' r='30' stroke='red' stroke-width='25' fill='none'/><path d='M-9 9L50 30' "
+        + "stroke='red' "
+        + "stroke-width='30' stroke-linecap='round' stroke-dasharray='9 30'/>\0<path "
+        + "shape-rendering='crispEdges' d='M-9 "
+        + "5L50 20 5 60 20 -20z' stroke='red' stroke-width='9'/>\0";
+    while (load8(list) != 0) {
+        for (var i = 0; i < 2; i += 1) {
+            var side = 40 + i * 300;
+            d_cov(list, side, side);
+            memcpy(cov + 500000, cov, side * side);
+            _rkc_work_block = 65536;
+            d_cov(list, side, side);
+            _rkc_work_block = 0;
+            assert_eq(memeq(cov, cov + 500000, side * side), 1, list);
+        }
+        list = list + strlen(list) + 1;
+    }
+}
+
+# ---- what the file leaves to its size, and what is behind everything ----
+
+fn t_loose() {
+    var d = t_read("<svg><rect x='50%' width='25%' height='50%'/><path d='M0 9H900' stroke='red' "
+      + "stroke-width='10%'/></svg>");
+    assert_eq(rkc_width(d) * 1000 + rkc_height(d), 300150, "a file without a size has that of a browser");
+    for (var i = 0; i < 3; i += 1) {
+        var w = 40 + i * 60;
+        var h = 40 + i * 20;
+        d_w = w;
+        assert_eq(rkc_coverage(d, cov, w, w, h), RKC_OK, "and is drawn at every other");
+        # Below the line there is only the rect.
+        var wrong = 0;
+        for (var y = 20; y < h; y += 1) {
+            for (var x = 0; x < w; x += 1) {
+                var inside = (x >= w / 2) && (x < w / 2 + w / 4) && (y < h / 2);
+                if (at(x, y) != inside * 255) { wrong = wrong + 1; }
+            }
+        }
+        assert_eq(wrong, 0, "with its percentages of that");
+        # A tenth of the mean of both: sqrt((w w + h h) / 2)
+        var wf: f64 = f64_from(w * w + h * h);
+        var ink = 0;
+        for (var y = 0; y < 20; y += 1) { ink = ink + at(1, y); }
+        t_near(ink, f64_to(f64_sqrt(wf * 0.5) * 25.5), 6, "a width as well");
+    }
+    store64(d + RKC_D_PATIENCE, 3000);
+    assert_eq(rkc_coverage(d, cov, 400, 400, 400), RKC_ERR_WORK, "its patience is that of the file");
+    store64(d + RKC_D_PATIENCE, 100);
+    assert_eq(rkc_coverage(d, cov, 40, 40, 40), RKC_ERR_WORK, "and reading it again is work");
+    rkc_free(d);
+    store8(t_text, 0);
+    t_add("<svg><!--");
+    for (var i = 0; i < 100; i += 1) { t_add(" a comment"); }
+    t_add("--><rect width='50%' height='9'/></svg>");
+    d = t_read(t_text);
+    store64(d + RKC_D_PATIENCE, 3000);
+    assert_eq(rkc_coverage(d, cov, 40, 40, 40), RKC_ERR_WORK, "four for each byte");
+    store64(d + RKC_D_PATIENCE, 6000);
+    assert_eq(rkc_coverage(d, cov, 40, 40, 40), RKC_OK, "and no more");
+    rkc_free(d);
+    # A box without a size in such a file is as large as the picture.
+    d = t_read("<svg><svg viewBox='0 0 2 2'><path d='M0 0H1V1H0z'/></svg></svg>");
+    for (var i = 1; i < 4; i += 1) {
+        d_w = i * 40;
+        rkc_coverage(d, cov, d_w, d_w, d_w);
+        d_box(0, 0, d_w / 2, d_w / 2, d_w, "and is drawn for each size");
+    }
+    rkc_free(d);
+    d = t_read("<svg><svg width='9'/></svg>");
+    assert_eq(load64(d + RKC_D_SRC) != 0, 1, "with its width alone as well");
+    rkc_free(d);
+    d = t_read("<svg><svg height='9'/></svg>");
+    assert_eq(load64(d + RKC_D_SRC) != 0, 1, "and with its height");
+    rkc_free(d);
+    d = t_read("<svg viewBox='0 0 9 9'><rect width='50%'/></svg>");
+    assert_eq(load64(d + RKC_D_SRC), 0, "with a viewBox nothing is kept of the file");
+    rkc_free(d);
+    d = t_read("<svg width='100%' height='100%'><rect width='9' height='9'/></svg>");
+    assert_eq(load64(d + RKC_D_SRC), 0, "nor where no shape has a percentage");
+    rkc_free(d);
+    d = t_read("<svg style='width:100%;height:50%'><rect width='9' height='9'/></svg>");
+    assert_eq(load64(d + RKC_D_SRC), 0, "whatever the size of the picture is");
+    rkc_free(d);
+    d = t_read("<svg width='90' height='90'><rect width='9%' height='9'/></svg>");
+    assert_eq(load64(d + RKC_D_SRC), 0, "nor with a size");
+    rkc_free(d);
+}
+
+fn t_behind() {
+    var d = t_read("<svg viewBox='0 0 40 20' style='background:#102030;opacity:.5'><rect width='40' height='20' "
+      + "fill='red'/></svg>");
+    var s = sd_surface_new(50, 50);
+    sd_clear(s, 0xFFFFFF);
+    rkc_draw(d, s, 5, 5, 40, 40, 0);
+    assert_eq(sd_surface_rgba_at(s, 20, 6), 0xFF102030, "a background: over the whole box, and not only the viewBox");
+    assert_eq(sd_surface_rgba_at(s, 4, 6), 0xFFFFFFFF, "and no further");
+    assert_eq(sd_surface_rgba_at(s, 45, 20), 0xFFFFFFFF, "at no side");
+    t_near((sd_surface_rgba_at(s, 20, 25) >> 16) & 255, 136, 2, "what is on it has its opacity, and it has none");
+    rkc_coverage(d, cov, 40, 40, 40);
+    assert_eq(load8(cov + 41), 255, "as coverage it is everything");
+    rkc_free(d);
+    # What a layer touches on a surface without an alpha becomes opaque, and nothing else does.
+    sd_clear_premul(s, 0, 0);
+    d = t_svg("<g opacity='.37'><circle cx='15' cy='20' r='13'/><circle cx='25' cy='20' r='13' fill='red'/></g>");
+    rkc_draw(d, s, 0, 0, 50, 50, 0);
+    assert_eq(sd_surface_rgba_at(s, 20, 25) >> 24, 255, "a layer on an opaque surface");
+    assert_eq(sd_surface_rgba_at(s, 45, 45), 0, "and beside it");
+    rkc_free(d);
+}
+
+# So many lines through one row that sadish would not hold them, and as many that are spread over all rows
+fn t_dense() {
+    const BYTES = 1600000;
+    var text = alloc(BYTES + 100);
+    var head = "<svg viewBox='0 0 9 9'><path d='M0 0";
+    var tail = "H9V9'/></svg>";
+    var n = strlen(head);
+    memcpy(text, head, n);
+    for (var i = 0; i < BYTES / 8; i += 1) { memcpy(text + n + i * 8, "V9 1V0 1", 8); }
+    memcpy(text + n + BYTES, tail, strlen(tail));
+    var d = rkc_read(t_allocator(), text, n + BYTES + strlen(tail), &t_err);
+    assert_eq(rkc_coverage(d, cov, 30, 30, 30), RKC_ERR_WORK, "800,000 lines through every row");
+    rkc_free(d);
+    for (var i = 0; i < BYTES / 8; i += 1) { memcpy(text + n + i * 8, "v.1 h.1 ", 8); }
+    d = rkc_read(t_allocator(), text, n + BYTES + strlen(tail), &t_err);
+    assert_eq(rkc_coverage(d, cov, 300, 300, 300), RKC_OK, "400,000 that go far out of the picture");
+    rkc_free(d);
+}
+
+# Numbers that no screen has: whatever is drawn, it ends, and what is near is right.
+fn t_far() {
+    var d = t_svg("<path d='M-1e30 -1e30H1e30V1e30H-1e30z'/>");
+    assert_eq(rkc_coverage(d, cov, 40, 40, 40), RKC_OK, "a shape of 1e30");
+    assert_eq(load8(cov + 820), 255, "covers everything");
+    rkc_free(d);
+    d_cov("<path d='M-100000 10H30V-100000H100000V100000H10V30H-100000z'/>", 40, 40);
+    assert_eq((at(5, 5) == 0) && (at(35, 5) == 255) && (at(5, 20) == 255) && (at(5, 35) == 0), 1, "corners far "
+      + "outside, and two near");
+    t_near(d_ink(40), 120000, 10, "to the pixel");
+    d_cov("<path d='M10 20L1000000 1000010' stroke='red' stroke-width='2' stroke-linecap='round'/>", 40, 40);
+    assert_eq((at(20, 30) > 200) && (at(30, 20) == 0), 1, "a line that goes far away");
+    d_cov("<g transform='scale(1e20)'><g transform='scale(1e20)'><rect width='1' height='1'/></g></g>", 40, 40);
+    assert_eq(d_ink(40), 0, "a transform beyond counting draws nothing");
+    d_cov("<g transform='scale(0)'><rect width='40' height='40' stroke='red'/></g>", 40, 40);
+    assert_eq(d_ink(40), 0, "nor does one that leaves no area");
+}
+
+fn main() {
+    t_begin();
+    cov = alloc(1000000);
+    t_boxes();
+    t_strokes();
+    t_aspect();
+    t_surfaces();
+    t_ink();
+    t_groups();
+    t_asked();
+    t_far();
+    t_dense();
+    t_crisp();
+    t_over();
+    t_random();
+    t_dashes();
+    t_steps();
+    t_boxes_in_boxes();
+    t_rim();
+    t_loose();
+    t_behind();
+    return t_end();
+}
+var ec = main();
+sys_exit_group(ec);

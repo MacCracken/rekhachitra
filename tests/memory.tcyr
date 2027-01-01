@@ -1,0 +1,229 @@
+# memory.tcyr — everything comes from the allocator that was given and goes back to it, also when it has nothing left;
+# ten thousand draws take no more than one; and sadish finds its own allocation hook as it was.
+include "tests/help.cyr"
+
+const M_FILE = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40' style='background:#fff'><defs>"
+    + "<linearGradient id='a'/></defs><path d='M1 1L9 30 30 2 2 9M5 5H9V9H5z'/><path shape-rendering='crispEdges' "
+    + "stroke='red' d='M1 1L9 30 30 2 2 9' pathLength='9' stroke-dasharray='1%'/>"
+    + "<g opacity='.5'><rect width='20' height='30' fill='url(#a) red' id='&amp;'/><circle cx='20' cy='20' r='9' "
+    + "stroke='blue' "
+    + "stroke-width='3' stroke-dasharray='4 2'/></g><path d='M1 1C5 9 9 5 30 30S3 4 5 6z' stroke='#123' "
+    + "stroke-linejoin='round'/><text>x</text><svg x='5' width='9' height='9'><rect width='50' height='5'/></svg>"
+    + "<path opacity='.3' d='M1 20H30' stroke='red' stroke-linecap='round' stroke-width='5'/></svg>";
+
+# One that is read again for every size
+const M_LOOSE = "<svg xmlns='http://www.w3.org/2000/svg' stroke-width='5%'><rect width='50%' "
+    + "height='50%'/><path d='M0 9H99' "
+    + "stroke='red'/><text/></svg>";
+
+fn m_hook(n): i64 { return alloc(n); }
+
+fn t_counted() {
+    var a = t_allocator();
+    var s = sd_surface_new(64, 64);
+    var n = strlen(M_FILE);
+    var src = t_at_wall(M_FILE, n);
+    var d = rkc_read(a, src, n, &t_err);
+    assert_eq(d != 0, 1, "a file with a little of everything");
+    memset(src, 0, n);             # the bytes may go away
+    var kept = a_bytes;
+    assert_eq(rkc_draw(d, s, 0, 0, 64, 64, 0), RKC_OK, "is drawn");
+    assert_eq(a_bytes, kept, "and what that took is back");
+    assert_eq(rkc_passed_count(d), 2, "a gradient and a text are missing");
+    rkc_coverage(d, sd_surface_pixels(s), 64, 64, 64);
+    rkc_free(d);
+    assert_eq(a_blocks, 0, "one call gives everything back");
+    assert_eq(a_wrong, 0, "and nothing that was not taken");
+    rkc_free(0);
+
+    # Refused files, one for most ways out
+    var bad = "<svg><g a='&amp;' b='\0<svg>\0<svg xmlns:a='b'><b:c/>\0<svg><path d='M0 "
+        + "0H9'/></g>\0<g/>\0\xFF\0<svg/>x\0\0";
+    while (load8(bad) != 0) {
+        n = strlen(bad);
+        d = rkc_read(a, t_at_wall(bad, n), n, &t_err);
+        assert_eq(d, 0, bad);
+        bad = bad + n + 1;
+    }
+    assert_eq(a_blocks, 0, "a file that is refused has given everything back");
+}
+
+# Reading and drawing with the first n blocks and no more, for every n until it is enough
+fn t_refused_memory(file, block) {
+    _rkc_work_block = block;
+    var a = t_allocator();
+    var s = sd_surface_new(64, 64);
+    var n = strlen(file);
+    var src = t_at_wall(file, n);
+    var reads = 0;
+    var wrong = 0;
+    loop {
+        a_calls = 0;
+        a_stop = reads;
+        var d = rkc_read(a, src, n, &t_err);
+        if (d != 0) { a_stop = 0 - 1; rkc_free(d); break; }
+        if (rkc_err_code(&t_err) != RKC_ERR_MEMORY) { wrong = wrong + 1; }
+        if (a_blocks != 0) { wrong = wrong + 1; a_blocks = 0; }
+        reads = reads + 1;
+        if (reads > 1000) { break; }
+    }
+    assert_eq(wrong, 0, "reading without memory says so, and keeps nothing");
+    assert_eq((reads > 10) && (reads < 200), 1, "at each of its requests");
+    a_stop = 0 - 1;
+    var d = rkc_read(a, src, n, &t_err);
+    var have = a_blocks;
+    sd_alloc_set(&m_hook);
+    var draws = 0;
+    wrong = 0;
+    loop {
+        a_calls = 0;
+        a_stop = draws;
+        var e = rkc_draw(d, s, 0, 0, 400, 400, 0);
+        if (sd_alloc_get() != &m_hook) { wrong = wrong + 1; sd_alloc_set(&m_hook); }
+        if (a_blocks != have) { wrong = wrong + 1; a_blocks = have; }
+        if (e == RKC_OK) { break; }
+        if (e != RKC_ERR_MEMORY) { wrong = wrong + 1; }
+        draws = draws + 1;
+        if (draws > 1000) { break; }
+    }
+    assert_eq(wrong, 0, "drawing without memory says so, keeps nothing, and puts sadish's hook back");
+    assert_eq((draws > 1) && (draws < 1000), 1, "at each of its requests");
+    a_stop = 0 - 1;
+    sd_alloc_set(0);
+    assert_eq(rkc_draw(d, s, 0, 0, 64, 64, 0), RKC_OK, "and the next one is as good as ever");
+    rkc_free(d);
+    _rkc_work_block = 0;
+    assert_eq(a_blocks, 0, "nothing is left");
+    assert_eq(a_wrong, 0, "and nothing was given back twice");
+}
+
+# With 0 for the allocator: the global heap, which has no free
+fn t_global() {
+    _rkc_work_block = 65536;
+    var s = sd_surface_new(40, 40);
+    var n = strlen(M_FILE);
+    var src = t_at_wall(M_FILE, n);
+    var d = rkc_read(0, src, n, 0);
+    rkc_draw(d, s, 0, 0, 40, 40, 0);
+    var used = alloc_used();
+    var wrong = 0;
+    for (var i = 0; i < 10000; i += 1) {
+        if (rkc_draw(d, s, i % 7 - 3, i % 5 - 2, 4 + i % 37, 4 + i % 37, 0) != RKC_OK) { wrong = wrong + 1; }
+    }
+    assert_eq(wrong, 0, "ten thousand draws at many sizes");
+    assert_eq(alloc_used(), used, "and the heap has not grown by a byte");
+    rkc_free(d);
+    for (var i = 0; i < 1000; i += 1) {
+        d = rkc_read(0, src, n, 0);
+        rkc_free(d);
+    }
+    assert_eq(alloc_used(), used, "nor by reading a file a thousand times");
+    # Wider and wider: sadish keeps a line of counters as wide as the widest, and leaves those before behind.
+    var wide = sd_surface_new(512, 4);
+    d = rkc_read(0, src, n, 0);
+    rkc_draw(d, wide, 0, 0, 300, 4, 0);
+    used = alloc_used();
+    for (var i = 301; i < 512; i += 1) { rkc_draw(d, wide, 0, 0, i, 4, 0); }
+    assert_eq(alloc_used(), used, "nor by pictures that get wider, up to the next power of two");
+    rkc_free(d);
+    d = rkc_read(0, src, 10, &t_err);
+    assert_eq(alloc_used(), used, "nor by refusing one");
+    _rkc_work_block = 0;
+}
+
+# The memory of one draw by itself: a limit of a million bytes, and requests that get larger and larger
+fn t_blocks() {
+    var w: i64[6];                 # RKC_W_SIZE
+    var before = _rkc_work;
+    _rkc_work_block = 65536;
+    _rkc_work_begin(&w, t_allocator(), 1000000);
+    _rkc_work = &w;
+    var wrong = 0;
+    for (var i = 0; i < 300; i += 1) {
+        # A small one and a large one that are alive together, and then neither
+        var a = _rkc_work_alloc(100 + i);
+        var b = _rkc_work_alloc(1000 + i * 2900);
+        if ((a == 0) || (b == 0)) { wrong = wrong + 1; continue; }
+        memset(a, 1, 100 + i);
+        memset(b, 2, 1000 + i * 2900);
+        if (load8(a + 99 + i) != 1) { wrong = wrong + 1; }
+        _rkc_work_back(&w, 0, 0);
+    }
+    assert_eq(wrong, 0, "300 requests, which are 130 million bytes together and never more than one at once");
+    assert_eq(_rkc_work_alloc(1000000), 0, "a million is too many, with what there is for the blocks themselves");
+    assert_eq(_rkc_work_alloc(900000) != 0, 1, "a little less is not");
+    assert_eq(_rkc_work_alloc(100000), 0, "but then there is nothing left");
+    assert_eq(_rkc_work_alloc(0), 0, "and none is none");
+    _rkc_work_back(&w, 0, 0);
+    # Of what was asked for a part goes back: a hundred times 60,000 go into less than a million.
+    for (var i = 0; i < 100; i += 1) {
+        var a = _rkc_work_alloc(60000);
+        if (a == 0) { wrong = wrong + 1; break; }
+        _rkc_work_less(a, 60000, 5000 + i);
+    }
+    assert_eq(wrong, 0, "what is not needed is free for the next");
+    _rkc_work_end(&w);
+    _rkc_work = before;
+    _rkc_work_block = 0;
+    assert_eq(a_blocks, 0, "and all of it is back");
+}
+
+# In order, and those that are equal as they were
+fn t_sorted() {
+    var p = alloc(16 * 1000);
+    var q = alloc(16 * 1000);
+    var wrong = 0;
+    var seed = 5;
+    for (var n = 0; n < 1000; n += 37) {
+        for (var i = 0; i < n; i += 1) {
+            seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF;
+            store64(p + i * 16, (seed >> 8) % 50 - 25);
+            store64(p + i * 16 + 8, i);
+        }
+        var r = _rkc_sort(p, q, n);
+        var sum = 0;
+        for (var i = 0; i < n; i += 1) {
+            sum = sum + load64(r + i * 16 + 8);
+            if (i == 0) { continue; }
+            var a = load64(r + i * 16 - 16);
+            var b = load64(r + i * 16);
+            if ((a > b) || ((a == b) && (load64(r + i * 16 - 8) >= load64(r + i * 16 + 8)))) { wrong = wrong + 1; }
+        }
+        if (sum != n * (n - 1) / 2) { wrong = wrong + 1; }
+    }
+    assert_eq(wrong, 0, "28 lists in order");
+}
+
+# Two documents at once, and at two sizes
+fn t_two() {
+    var a = t_allocator();
+    var d1 = rkc_read(a, t_at_wall("<svg viewBox='0 0 4 4'><path d='M0 0H2V4H0z'/></svg>", 52), 52, 0);
+    var d2 = rkc_read(a, t_at_wall("<svg viewBox='0 0 4 4'><path d='M2 0H4V4H2z'/></svg>", 52), 52, 0);
+    var one = alloc(1600);
+    var two = alloc(1600);
+    rkc_coverage(d1, one, 40, 40, 40);
+    rkc_coverage(d2, two, 20, 20, 20);
+    rkc_coverage(d1, two + 400, 20, 20, 20);
+    rkc_free(d1);
+    rkc_coverage(d2, one, 40, 40, 40);
+    assert_eq((load8(one + 10) == 0) && (load8(one + 30) == 255), 1, "the second one, after the first was freed");
+    assert_eq((load8(two + 5) == 0) && (load8(two + 15) == 255), 1, "and at another size");
+    assert_eq((load8(two + 405) == 255) && (load8(two + 415) == 0), 1, "and the first one between them");
+    rkc_free(d2);
+    assert_eq(a_blocks, 0, "nothing is left");
+}
+
+fn main() {
+    t_begin();
+    t_counted();
+    t_refused_memory(M_FILE, 0);
+    t_refused_memory(M_FILE, 65536);
+    t_refused_memory(M_LOOSE, 0);
+    t_global();
+    t_blocks();
+    t_sorted();
+    t_two();
+    return t_end();
+}
+var ec = main();
+sys_exit_group(ec);

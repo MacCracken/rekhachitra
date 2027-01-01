@@ -1,0 +1,81 @@
+# pictures.tcyr — short files, and what Chromium makes of each. ⚠ Written by scripts/make-pictures.py: change
+# scripts/cases.py and run that. The numbers are Chromium's and never ours.
+include "tests/help.cyr"
+
+var p_surface = 0;
+var p_large = 0;
+var p_hash = 0xCBF29CE484222325;
+
+fn p_count(s): i64 {
+    for (var i = 0; i < sd_surface_width(s) * sd_surface_height(s); i += 1) {
+        p_hash = (p_hash ^ load32(sd_surface_pixels(s) + i * 4)) * 0x100000001B3;
+    }
+    return 0;
+}
+
+fn p_draw(s): i64 {
+    if (p_surface == 0) {
+        p_surface = sd_surface_new(40, 40);
+        p_large = sd_surface_new(150, 150);
+    }
+    sd_clear(p_surface, 0xFFFFFF);
+    var d = t_read(s);
+    if (d == 0) { return 0; }
+    var e = rkc_draw(d, p_surface, 0, 0, 40, 40, 0);
+    # Large as well, for the other engine. Of that only the sum is kept, which has to be the same on every processor.
+    sd_clear_premul(p_large, 0, 0);
+    e = e | rkc_draw_premul(d, p_large, 0, 0, 150, 150, 0);
+    p_count(p_surface);
+    p_count(p_large);
+    rkc_free(d);
+    return e == RKC_OK;
+}
+
+# The mean of a field of `side` pixels in one colour, 0 blue .. 2 red
+fn p_mean(x, y, side, colour): i64 {
+    var sum = 0;
+    for (var j = 0; j < side; j += 1) {
+        for (var i = 0; i < side; i += 1) {
+            sum = sum + load8(sd_surface_pixels(p_surface) + ((y + j) * 40 + x + i) * 4 + colour);
+        }
+    }
+    return (sum * 2 + side * side) / (side * side * 2);
+}
+
+fn p_hex(s): i64 { return _rkc_hex(load8(s)) * 16 + _rkc_hex(load8(s + 1)); }
+
+# The larger differences are Chromium's: it is off by up to 80 levels at the edge of a circle, which is 11 in a field of
+# 5 x 5 pixels.
+fn t_black(name, s, want): i64 {
+    if (p_draw(s) == 0) { assert_eq(0, 1, name); return 0; }
+    for (var i = 0; i < 64; i += 1) {
+        var d = 255 - p_mean((i % 8) * 5, i / 8 * 5, 5, 2) - p_hex(want + i * 2);
+        if ((d > 12) || (d < 0 - 12)) { assert_eq(d, 0, name); return 0; }
+    }
+    return assert_eq(1, 1, name);
+}
+
+fn t_colours(name, s, want): i64 {
+    if (p_draw(s) == 0) { assert_eq(0, 1, name); return 0; }
+    for (var i = 0; i < 48; i += 1) {
+        var k = i / 3;
+        var d = p_mean((k % 4) * 10, k / 4 * 10, 10, 2 - i % 3) - p_hex(want + i * 2);
+        if ((d > 6) || (d < 0 - 6)) { assert_eq(d, 0, name); return 0; }
+    }
+    return assert_eq(1, 1, name);
+}
+
+# Well-formed, and nothing of it is seen
+fn t_empty(name, s): i64 {
+    if (p_draw(s) == 0) { assert_eq(0, 1, name); return 0; }
+    var n = 0;
+    for (var i = 0; i < 16; i += 1) { n = n + 255 - p_mean((i % 4) * 10, i / 4 * 10, 10, i % 3); }
+    return assert_eq(n, 0, name);
+}
+
+fn t_refused(name, s, n): i64 {
+    var d = t_read_n(s, n);
+    rkc_free(d);
+    return assert_eq(d, 0, name);
+}
+

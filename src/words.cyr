@@ -1,0 +1,272 @@
+# words.cyr — the words of SVG, each with its number: elements, attributes and properties, colours, keywords. A word is
+# looked up by a hash of its bytes, for a map has hundreds of thousands of them.
+#
+# ⚠ A list and its enum have one order, and each list has words of its own: the lists are told apart by the hash.
+
+var _RKC_ELEMENTS = "svg|g|a|switch|path|rect|circle|ellipse|line|polyline|polygon|"
+    + "defs|symbol|title|desc|metadata|script|view|cursor|font|font-face|color-profile|solidcolor|hatch|meshgradient|"
+    + "linearGradient|radialGradient|pattern|clipPath|mask|marker|filter|"
+    + "text|image|use|foreignObject|style|animate|animateTransform|animateMotion|animateColor|set";
+
+enum RkcElement {
+    RKC_E_OTHER = 0;
+    RKC_E_SVG;
+    RKC_E_G;
+    RKC_E_A;
+    RKC_E_SWITCH;
+    RKC_E_PATH;
+    RKC_E_RECT;
+    RKC_E_CIRCLE;
+    RKC_E_ELLIPSE;
+    RKC_E_LINE;
+    RKC_E_POLYLINE;
+    RKC_E_POLYGON;
+    RKC_E_DEFS;                # from here on nothing is drawn by itself, and nothing is missing without it
+    RKC_E_SYMBOL;
+    RKC_E_TITLE;
+    RKC_E_DESC;
+    RKC_E_METADATA;
+    RKC_E_SCRIPT;
+    RKC_E_VIEW;
+    RKC_E_CURSOR;
+    RKC_E_FONT;
+    RKC_E_FONT_FACE;
+    RKC_E_COLOR_PROFILE;
+    RKC_E_SOLIDCOLOR;
+    RKC_E_HATCH;
+    RKC_E_MESHGRADIENT;
+    RKC_E_LINEAR;              # these are missing when something that is drawn names them
+    RKC_E_RADIAL;
+    RKC_E_PATTERN;
+    RKC_E_CLIPPATH;
+    RKC_E_MASK;
+    RKC_E_MARKER;
+    RKC_E_FILTER;
+    RKC_E_TEXT;                # a browser draws these
+    RKC_E_IMAGE;
+    RKC_E_USE;
+    RKC_E_FOREIGN;
+    RKC_E_STYLE;
+    RKC_E_ANIMATE;             # and these when what they move is drawn
+    RKC_E_ANIMATE_TRANSFORM;
+    RKC_E_ANIMATE_MOTION;
+    RKC_E_ANIMATE_COLOR;
+    RKC_E_SET;
+}
+
+var _RKC_PROPS = "x|y|width|height|rx|ry|cx|cy|r|d|x1|y1|x2|y2|points|viewBox|preserveAspectRatio|id|style|"
+    + "requiredExtensions|systemLanguage|pathLength|"
+    + "color|fill|fill-opacity|fill-rule|stroke|stroke-opacity|stroke-width|stroke-linecap|stroke-linejoin|"
+    + "stroke-miterlimit|stroke-dasharray|stroke-dashoffset|visibility|paint-order|opacity|display|vector-effect|"
+    + "transform|overflow|"
+    + "shape-rendering|font-size|font|clip-path|mask|filter|marker-start|marker-mid|marker-end|marker|mix-blend-mode|"
+    + "transform-origin|offset-path|rotate|scale|translate|mask-image|all|"
+    + "background|background-color|border|padding";
+
+enum RkcProp {
+    RKC_P_NONE = 0;
+    RKC_P_X;
+    RKC_P_Y;
+    RKC_P_WIDTH;
+    RKC_P_HEIGHT;
+    RKC_P_RX;
+    RKC_P_RY;
+    RKC_P_CX;
+    RKC_P_CY;
+    RKC_P_R;
+    RKC_P_D;
+    RKC_P_X1;                  # no properties, from here on: nothing in `style` sets them
+    RKC_P_Y1;
+    RKC_P_X2;
+    RKC_P_Y2;
+    RKC_P_POINTS;
+    RKC_P_VIEWBOX;
+    RKC_P_ASPECT;
+    RKC_P_ID;
+    RKC_P_STYLE;
+    RKC_P_EXTENSIONS;
+    RKC_P_LANGUAGE;
+    RKC_P_PATH_LENGTH;
+    RKC_P_COLOR;               # the look, from here on
+    RKC_P_FILL;
+    RKC_P_FILL_OPACITY;
+    RKC_P_FILL_RULE;
+    RKC_P_STROKE;
+    RKC_P_STROKE_OPACITY;
+    RKC_P_STROKE_WIDTH;
+    RKC_P_CAP;
+    RKC_P_JOIN;
+    RKC_P_MITER;
+    RKC_P_DASHES;
+    RKC_P_DASH_OFFSET;
+    RKC_P_VISIBILITY;
+    RKC_P_ORDER;
+    RKC_P_OPACITY;
+    RKC_P_DISPLAY;
+    RKC_P_VECTOR;
+    RKC_P_TRANSFORM;
+    RKC_P_OVERFLOW;
+    RKC_P_RENDERING;
+    RKC_P_FONT_SIZE;
+    RKC_P_FONT;
+    RKC_P_CLIP_PATH;           # not here, from here on: named when they would change the picture
+    RKC_P_MASK;
+    RKC_P_FILTER;
+    RKC_P_MARKER_START;
+    RKC_P_MARKER_MID;
+    RKC_P_MARKER_END;
+    RKC_P_MARKER;
+    RKC_P_BLEND;
+    RKC_P_ORIGIN;
+    RKC_P_OFFSET_PATH;
+    RKC_P_ROTATE;              # only in `style`, from here on
+    RKC_P_SCALE;
+    RKC_P_TRANSLATE;
+    RKC_P_MASK_IMAGE;
+    RKC_P_ALL;
+    RKC_P_GROUND;              # only on the outermost <svg>, from here on
+    RKC_P_GROUND_COLOR;
+    RKC_P_BORDER;
+    RKC_P_PADDING;
+    RKC_P_COUNT;
+}
+
+var _RKC_COLOURS = "aliceblue|antiquewhite|aqua|aquamarine|azure|beige|bisque|black|blanchedalmond|blue|blueviolet|"
+    + "brown|burlywood|cadetblue|chartreuse|chocolate|coral|cornflowerblue|cornsilk|crimson|cyan|darkblue|darkcyan|"
+    + "darkgoldenrod|darkgray|darkgreen|darkgrey|darkkhaki|darkmagenta|darkolivegreen|darkorange|darkorchid|darkred|"
+    + "darksalmon|darkseagreen|darkslateblue|darkslategray|darkslategrey|darkturquoise|darkviolet|deeppink|"
+    + "deepskyblue|dimgray|dimgrey|dodgerblue|firebrick|floralwhite|forestgreen|fuchsia|gainsboro|ghostwhite|gold|"
+    + "goldenrod|gray|green|greenyellow|grey|honeydew|hotpink|indianred|indigo|ivory|khaki|lavender|lavenderblush|"
+    + "lawngreen|lemonchiffon|lightblue|lightcoral|lightcyan|lightgoldenrodyellow|lightgray|lightgreen|lightgrey|"
+    + "lightpink|lightsalmon|lightseagreen|lightskyblue|lightslategray|lightslategrey|lightsteelblue|lightyellow|"
+    + "lime|limegreen|linen|magenta|maroon|mediumaquamarine|mediumblue|mediumorchid|mediumpurple|mediumseagreen|"
+    + "mediumslateblue|mediumspringgreen|mediumturquoise|mediumvioletred|midnightblue|mintcream|mistyrose|moccasin|"
+    + "navajowhite|navy|oldlace|olive|olivedrab|orange|orangered|orchid|palegoldenrod|palegreen|paleturquoise|"
+    + "palevioletred|papayawhip|peachpuff|peru|pink|plum|powderblue|purple|rebeccapurple|red|rosybrown|royalblue|"
+    + "saddlebrown|salmon|sandybrown|seagreen|seashell|sienna|silver|skyblue|slateblue|slategray|slategrey|snow|"
+    + "springgreen|steelblue|tan|teal|thistle|tomato|turquoise|violet|wheat|white|whitesmoke|yellow|yellowgreen|"
+    # Those of the system, which office programs write, as Chromium has them when nobody has set others
+    + "accentcolor|accentcolortext|activeborder|activecaption|activetext|appworkspace|background|buttonborder|"
+    + "buttonface|buttonhighlight|buttonshadow|buttontext|canvas|canvastext|captiontext|field|fieldtext|graytext|"
+    + "highlight|highlighttext|inactiveborder|inactivecaption|inactivecaptiontext|infobackground|infotext|linktext|"
+    + "mark|marktext|menu|menutext|scrollbar|selecteditem|selecteditemtext|threeddarkshadow|threedface|"
+    + "threedhighlight|threedlightshadow|threedshadow|visitedtext|window|windowframe|windowtext";
+
+# 0xRRGGBB, or 0xAARRGGBB for one that can be seen through
+var _rkc_rgb: u32[191] = {
+    0,
+    0xF0F8FF, 0xFAEBD7, 0x00FFFF, 0x7FFFD4, 0xF0FFFF, 0xF5F5DC, 0xFFE4C4, 0x000000, 0xFFEBCD, 0x0000FF, 0x8A2BE2,
+    0xA52A2A, 0xDEB887, 0x5F9EA0, 0x7FFF00, 0xD2691E, 0xFF7F50, 0x6495ED, 0xFFF8DC, 0xDC143C, 0x00FFFF, 0x00008B,
+    0x008B8B, 0xB8860B, 0xA9A9A9, 0x006400, 0xA9A9A9, 0xBDB76B, 0x8B008B, 0x556B2F, 0xFF8C00, 0x9932CC, 0x8B0000,
+    0xE9967A, 0x8FBC8F, 0x483D8B, 0x2F4F4F, 0x2F4F4F, 0x00CED1, 0x9400D3, 0xFF1493, 0x00BFFF, 0x696969, 0x696969,
+    0x1E90FF, 0xB22222, 0xFFFAF0, 0x228B22, 0xFF00FF, 0xDCDCDC, 0xF8F8FF, 0xFFD700, 0xDAA520, 0x808080, 0x008000,
+    0xADFF2F, 0x808080, 0xF0FFF0, 0xFF69B4, 0xCD5C5C, 0x4B0082, 0xFFFFF0, 0xF0E68C, 0xE6E6FA, 0xFFF0F5, 0x7CFC00,
+    0xFFFACD, 0xADD8E6, 0xF08080, 0xE0FFFF, 0xFAFAD2, 0xD3D3D3, 0x90EE90, 0xD3D3D3, 0xFFB6C1, 0xFFA07A, 0x20B2AA,
+    0x87CEFA, 0x778899, 0x778899, 0xB0C4DE, 0xFFFFE0, 0x00FF00, 0x32CD32, 0xFAF0E6, 0xFF00FF, 0x800000, 0x66CDAA,
+    0x0000CD, 0xBA55D3, 0x9370DB, 0x3CB371, 0x7B68EE, 0x00FA9A, 0x48D1CC, 0xC71585, 0x191970, 0xF5FFFA, 0xFFE4E1,
+    0xFFE4B5, 0xFFDEAD, 0x000080, 0xFDF5E6, 0x808000, 0x6B8E23, 0xFFA500, 0xFF4500, 0xDA70D6, 0xEEE8AA, 0x98FB98,
+    0xAFEEEE, 0xDB7093, 0xFFEFD5, 0xFFDAB9, 0xCD853F, 0xFFC0CB, 0xDDA0DD, 0xB0E0E6, 0x800080, 0x663399, 0xFF0000,
+    0xBC8F8F, 0x4169E1, 0x8B4513, 0xFA8072, 0xF4A460, 0x2E8B57, 0xFFF5EE, 0xA0522D, 0xC0C0C0, 0x87CEEB, 0x6A5ACD,
+    0x708090, 0x708090, 0xFFFAFA, 0x00FF7F, 0x4682B4, 0xD2B48C, 0x008080, 0xD8BFD8, 0xFF6347, 0x40E0D0, 0xEE82EE,
+    0xF5DEB3, 0xFFFFFF, 0xF5F5F5, 0xFFFF00, 0x9ACD32,
+    0x0075FF, 0xFFFFFF, 0x000000, 0xFFFFFF, 0xFF0000, 0xFFFFFF, 0xFFFFFF, 0x000000,
+    0xEFEFEF, 0xEFEFEF, 0xEFEFEF, 0x000000, 0xFFFFFF, 0x000000, 0x000000, 0xFFFFFF, 0x000000, 0x808080,
+    0xCC0041C6, 0xFFFFFF, 0x000000, 0xFFFFFF, 0x808080, 0xFFFFFF, 0x000000, 0x0000EE,
+    0xFFFF00, 0x000000, 0xFFFFFF, 0x000000, 0xFFFFFF, 0x1967D2, 0xFFFFFF, 0x000000, 0xEFEFEF,
+    0x000000, 0x000000, 0x000000, 0x551A8B, 0xFFFFFF, 0x000000, 0x000000
+};
+
+var _RKC_KEYWORDS = "none|inherit|initial|unset|currentcolor|transparent|butt|round|square|miter|bevel|nonzero|"
+    + "evenodd|visible|hidden|collapse|normal|fill|stroke|markers|non-scaling-stroke|auto|"
+    + "xx-small|x-small|small|medium|large|x-large|xx-large|xxx-large|smaller|larger";
+
+enum RkcKeyword {
+    RKC_K_NO = 0;
+    RKC_K_NONE;
+    RKC_K_INHERIT;
+    RKC_K_INITIAL;
+    RKC_K_UNSET;
+    RKC_K_CURRENT;
+    RKC_K_TRANSPARENT;
+    RKC_K_BUTT;
+    RKC_K_ROUND;
+    RKC_K_SQUARE;
+    RKC_K_MITER;
+    RKC_K_BEVEL;
+    RKC_K_NONZERO;
+    RKC_K_EVENODD;
+    RKC_K_VISIBLE;
+    RKC_K_HIDDEN;
+    RKC_K_COLLAPSE;
+    RKC_K_NORMAL;
+    RKC_K_FILL;
+    RKC_K_STROKE;
+    RKC_K_MARKERS;
+    RKC_K_NON_SCALING;
+    RKC_K_AUTO;
+    RKC_K_XX_SMALL;            # sizes of a font, in the order of _rkc_font_sizes (style.cyr)
+    RKC_K_X_SMALL;
+    RKC_K_SMALL;
+    RKC_K_MEDIUM;
+    RKC_K_LARGE;
+    RKC_K_X_LARGE;
+    RKC_K_XX_LARGE;
+    RKC_K_XXX_LARGE;
+    RKC_K_SMALLER;
+    RKC_K_LARGER;
+}
+
+enum RkcWords { RKC_IN_ELEMENTS = 1; RKC_IN_PROPS = 2; RKC_IN_COLOURS = 3; RKC_IN_KEYWORDS = 4; }
+
+const _RKC_SLOTS = 1024;
+var _rkc_slots: i64[2048];     # a hash and a number in each
+var _rkc_slots_full = 0;
+
+# The hash of src[p..p + n) in the list `which`. `fold` takes capitals for small letters.
+fn _rkc_hash(which, p, n, fold): i64 {
+    var h = 0xCBF29CE484222325 ^ which;
+    h = h * 0x100000001B3;
+    for (var i = 0; i < n; i += 1) {
+        var c = load8(p + i);
+        if ((fold == 1) && (c >= 65) && (c <= 90)) { c = c + 32; }
+        h = (h ^ c) * 0x100000001B3;
+    }
+    if (h == 0) { return 1; }
+    return h;
+}
+
+fn _rkc_learn(which, words): i64 {
+    var id = 0;
+    var p = words;
+    while (load8(p) != 0) {
+        var n = 0;
+        while ((load8(p + n) != 124) && (load8(p + n) != 0)) { n = n + 1; }
+        id = id + 1;
+        var h = _rkc_hash(which, p, n, 0);
+        var s = (h ^ (h >> 29)) & (_RKC_SLOTS - 1);
+        while (_rkc_slots[s * 2] != 0) { s = (s + 1) & (_RKC_SLOTS - 1); }
+        _rkc_slots[s * 2] = h;
+        _rkc_slots[s * 2 + 1] = id;
+        p = p + n;
+        if (load8(p) == 124) { p = p + 1; }
+    }
+    return id;
+}
+
+# The number of a word in its list, or 0.
+fn _rkc_word(which, p, n, fold): i64 {
+    if (_rkc_slots_full == 0) {
+        _rkc_learn(RKC_IN_ELEMENTS, _RKC_ELEMENTS);
+        _rkc_learn(RKC_IN_PROPS, _RKC_PROPS);
+        _rkc_learn(RKC_IN_COLOURS, _RKC_COLOURS);
+        _rkc_learn(RKC_IN_KEYWORDS, _RKC_KEYWORDS);
+        _rkc_slots_full = 1;
+    }
+    var h = _rkc_hash(which, p, n, fold);
+    var s = (h ^ (h >> 29)) & (_RKC_SLOTS - 1);
+    while (_rkc_slots[s * 2] != 0) {
+        if (_rkc_slots[s * 2] == h) { return _rkc_slots[s * 2 + 1]; }
+        s = (s + 1) & (_RKC_SLOTS - 1);
+    }
+    return 0;
+}
