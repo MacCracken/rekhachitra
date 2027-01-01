@@ -5,6 +5,12 @@ All notable changes to rekhachitra. The format is [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
+### Added
+- `programs/demiurge` in the set of icons: Saturn's black cube, with three faces to be seen
+
+### Removed
+- `programs/salai` from the set: salai is the GUI of demiurge, so the two are one program with one icon. The set still has 36
+
 ## [0.1.1] - 2027-01-01
 
 ### Added

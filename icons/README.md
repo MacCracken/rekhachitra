@@ -7,7 +7,8 @@ One set for the whole system, so that a folder looks the same everywhere.
 | `files/` | folder, open folder, home, disk, and a file by what it is: text, source, font, picture, sound, video, archive, program, link, or any other | folders solid, the rest in lines |
 | `programs/` | one for each program, by the name it is started with, and `quit`, `restart` and `power-off` | solid |
 
-So a folder stands out from the files at a glance, and a program from both.
+So a folder stands out from the files at a glance, and a program from both. One program is drawn open: demiurge, whose sign is Saturn's black cube.
+Solid, it would be a light cube on a dark theme. Its faces have 42, 16 and 0 percent of the ink, and its edges all of it.
 
 ## How one is drawn
 
