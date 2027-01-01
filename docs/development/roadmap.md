@@ -13,7 +13,8 @@ Done: what it can is in the [README](../../README.md), how it was decided in ADR
 [003](../adr/003-strokes-and-edges.md), and how near it is to Chromium in the README and ADR 003.
 
 What is left before it can be called done:
-- [ ] The fuzzer for a night, and not for minutes.
+- [x] The fuzzer for a night, and not for minutes: six hours on 2027-01-01 (seed 20270101), stopped by the clock, with no fault, and with the same
+  memory all the time. By its speed some 12 million documents; it counts them only when it ends by itself.
 - [ ] One run of `scripts/gates.sh` where nothing else is running, and the times in [benchmarks](../benchmarks.md) from such a machine.
 - [x] An icon on a screen of AGNOS: crab 0.15.0 and aethersafha 0.22.0 draw theirs there, in QEMU (1.59.2, 2027-01-01).
 
